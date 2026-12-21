@@ -171,6 +171,7 @@
   var CROSS_PROMO = 'Warm-ups on RedGifs: kaithagodking | More at allmylinks.com/blkmalethonger8';
   var TOY_NOTE = 'Toy-only X posts → Gay Twitter or Femboy NSFW. Keep faceless for public posts.';
   var WARMUP_NOTE = '40–60s RedGifs warm-up ready';
+  var VISION_ENDPOINT = ''; // server-side Gemini Vision proxy URL; empty = not deployed
   var GEMINI_KEY = 'kaidagod_vault_gemini_key';
   var GEMINI_MODEL = 'gemini-2.5-flash';
 
@@ -220,80 +221,96 @@
   }
   function hueDist(a, b) { var dd = Math.abs(a - b) % 360; return dd > 180 ? 360 - dd : dd; }
 
+  // Garment-focused pixel analysis. Skin tones, white/off-white shirts and neutral
+  // backgrounds are filtered out; saturated garment colors are weighted by how far
+  // they stand out from the surrounding skin/background.
+  function isSkinTone(hu, sa, li, r, g, b) {
+    if (!(r > g && g >= b - 8)) return false;           // skin is red > green >= blue
+    if (hu < 2 || hu > 48) return false;
+    if (li < 0.18 || li > 0.88) return false;
+    // saturated orange/red fabric is more vivid than skin
+    var maxSat = li > 0.6 ? 0.62 : 0.58;
+    return sa <= maxSat;
+  }
   function analyzePixels(blob) {
     return blobToImage(blob).then(function (o) {
       if (!o) return null;
-      var N = 96, c = document.createElement('canvas');
+      var N = 128, c = document.createElement('canvas');
       c.width = N; c.height = N;
       var ctx = c.getContext('2d', { willReadFrequently: true });
       ctx.drawImage(o.img, 0, 0, N, N);
       URL.revokeObjectURL(o.url);
       var d = ctx.getImageData(0, 0, N, N).data;
-      var L = new Float32Array(N * N);
-      var buckets = {}, vividTotal = 0, neutral = { black: 0, white: 0, silver: 0, cream: 0 }, allTotal = 0;
+      var L = new Float32Array(N * N), CAT = new Uint8Array(N * N); // 0 neutral, 1 skin, 2 garment
+      var buckets = {}, garmentTotal = 0, neutral = { black: 0, white: 0, silver: 0, cream: 0 }, allTotal = 0, skinTotal = 0;
       var bright = 0;
       for (var i = 0, p = 0; i < d.length; i += 4, p++) {
         var r = d[i], g = d[i + 1], b = d[i + 2];
         var hsl = rgb2hsl(r, g, b), hu = hsl[0], sa = hsl[1], li = hsl[2];
         L[p] = 0.2126 * r + 0.7152 * g + 0.0722 * b;
         var x = p % N, y = Math.floor(p / N);
-        var dx = (x - N / 2) / (N / 2), dy = (y - N / 2) / (N / 2);
-        var w = 1 + 0.8 * Math.max(0, 1 - Math.sqrt(dx * dx + dy * dy));
+        var dx = (x - N / 2) / (N / 2), dy = (y - N * 0.58) / (N / 2);
+        var w = 1 + 0.9 * Math.max(0, 1 - Math.sqrt(dx * dx + dy * dy));
         allTotal += w;
-        if (L[p] > 235) bright++;
-        if (sa < 0.16 || li < 0.07) {
+        // bright counted later, only on garment pixels
+        if (sa < 0.18 || li < 0.06 || (li > 0.84 && sa < 0.30)) {
+          CAT[p] = 0;
           if (li < 0.14) neutral.black += w;
-          else if (li > 0.9) neutral.white += w;
-          else if (li > 0.72) neutral.cream += w;
+          else if (li > 0.86) neutral.white += w;
+          else if (li > 0.68) neutral.cream += w;
           else neutral.silver += w;
           continue;
         }
-        var skin = (hu >= 8 && hu <= 45 && sa >= 0.15 && sa <= 0.7 && li >= 0.22 && li <= 0.82);
-        var vw = w * (skin ? 0.05 : 1) * (li < 0.14 ? 0.4 : 1) * Math.min(1, sa / 0.35);
+        if (isSkinTone(hu, sa, li, r, g, b)) { CAT[p] = 1; skinTotal += w; continue; }
+        CAT[p] = 2;
+        var vw = w * Math.min(1.4, 0.5 + sa);
         var key = Math.floor(hu / 10) % 36;
-        var bk = buckets[key] || (buckets[key] = { w: 0, h: 0, s: 0, l: 0 });
-        bk.w += vw; bk.h += hu * vw; bk.s += sa * vw; bk.l += li * vw;
-        vividTotal += vw;
+        var bk = buckets[key] || (buckets[key] = { w: 0, n: 0, h: 0, s: 0, l: 0, px: [] });
+        bk.w += vw; bk.n += 1; bk.h += hu * vw; bk.s += sa * vw; bk.l += li * vw; bk.px.push(p);
+        garmentTotal += vw;
       }
-      var edgeSum = 0, edgeCount = 0, fineEdges = 0;
+      // edges measured only inside garment pixels (plus their immediate neighbours)
+      var edgeSum = 0, edgeCount = 0, fineEdges = 0, garmentPx = 0;
       for (var yy = 1; yy < N - 1; yy++) for (var xx = 1; xx < N - 1; xx++) {
         var idx = yy * N + xx;
+        if (CAT[idx] !== 2) continue;
+        garmentPx++;
+        if (L[idx] > 235) bright++;
         var gx = L[idx + 1] - L[idx - 1], gy = L[idx + N] - L[idx - N];
         var m = Math.sqrt(gx * gx + gy * gy);
         edgeSum += m; edgeCount++;
-        if (m > 28) fineEdges++;
+        if (m > 34) fineEdges++;
       }
-      var edgeMean = edgeSum / edgeCount, fineRatio = fineEdges / edgeCount;
+      var edgeMean = edgeCount ? edgeSum / edgeCount : 0, fineRatio = edgeCount ? fineEdges / edgeCount : 0;
       var list = Object.keys(buckets).map(function (k) { return buckets[k]; });
-      var hueVariety = list.filter(function (bk) { return bk.w > vividTotal * 0.06; }).length;
-      var vividShare = vividTotal / Math.max(allTotal, 1);
+      var hueVariety = list.filter(function (bk) { return bk.w > garmentTotal * 0.08; }).length;
+      var garmentShare = garmentTotal / Math.max(allTotal, 1);
       var sorted = list.slice().sort(function (a, b) { return b.w - a.w; });
       var top = sorted[0];
       var color;
       var neutralTop = Object.keys(neutral).sort(function (a, b) { return neutral[b] - neutral[a]; })[0];
-      if (top && vividShare > 0.10 && top.w > vividTotal * 0.22) {
+      // a garment cluster only needs a small share of the frame (thongs are small)
+      if (top && top.n >= N * N * 0.008 && garmentShare > 0.01) {
         var th = top.h / top.w, ts = top.s / top.w, tl = top.l / top.w;
         color = nameHue(th, ts, tl);
-        var second = sorted.filter(function (bk) { return bk !== top && hueDist(bk.h / bk.w, th) > 40; })[0];
-        var neutralShare = neutral[neutralTop] / Math.max(allTotal, 1);
-        if (second && second.w > top.w * 0.45) color = color + ' & ' + nameHue(second.h / second.w, second.s / second.w, second.l / second.w);
-        else if ((neutralTop === 'black' || neutralTop === 'white') && neutralShare > 0.28 && neutralShare > (top.w / Math.max(allTotal, 1)) * 0.8) color = neutralTop + ' & ' + color;
+        var second = sorted.filter(function (bk) { return bk !== top && hueDist(bk.h / bk.w, th) > 40 && bk.w > top.w * 0.45; })[0];
+        if (second) color = color + ' & ' + nameHue(second.h / second.w, second.s / second.w, second.l / second.w);
       } else {
         color = neutralTop;
       }
       var pattern;
-      var brightRatio = bright / (N * N);
-      if (hueVariety >= 4 && vividShare > 0.18) pattern = 'Print';
-      else if (fineRatio > 0.16 && hueVariety <= 3) pattern = 'Lace / Mesh';
-      else if (brightRatio > 0.015 && edgeMean < 22 && fineRatio < 0.12) pattern = 'Satin / Metallic';
+      var brightRatio = garmentPx ? bright / garmentPx : 0;
+      if (hueVariety >= 4 && garmentShare > 0.05) pattern = 'Print';
+      else if (garmentPx > 40 && fineRatio > 0.22 && hueVariety <= 3) pattern = 'Lace / Mesh';
+      else if (brightRatio > 0.02 && brightRatio < 0.2 && edgeMean < 20 && fineRatio < 0.1) pattern = 'Satin / Metallic';
       else pattern = 'Solid';
-      return { color: color, pattern: pattern, stats: { vividShare: vividShare, hueVariety: hueVariety, edgeMean: edgeMean, fineRatio: fineRatio, brightRatio: brightRatio } };
+      return { color: color, pattern: pattern, stats: { garmentShare: garmentShare, hueVariety: hueVariety, edgeMean: edgeMean, fineRatio: fineRatio, brightRatio: brightRatio } };
     });
   }
   function nameHue(hu, s, l) {
     if (hu < 10 || hu >= 345) return l < 0.38 ? 'crimson red' : (l > 0.72 ? 'soft pink' : 'red');
-    if (hu < 20) return l < 0.4 ? 'crimson red' : 'red';
-    if (hu < 38) return l > 0.7 ? 'peach' : 'coral';
+    if (hu < 18) return l < 0.4 ? 'crimson red' : 'red';
+    if (hu < 40) return l > 0.78 ? 'peach' : 'orange';
     if (hu < 48) return l < 0.55 ? 'gold' : 'yellow';
     if (hu < 68) return 'yellow';
     if (hu < 95) return 'lime green';
@@ -323,10 +340,19 @@
   function fmtDur(s) { s = Math.round(s || 0); return Math.floor(s / 60) + ':' + ('0' + (s % 60)).slice(-2); }
   function findAlbum(name) { var a = state.albums.filter(function (x) { return x.name.toLowerCase() === String(name).toLowerCase(); })[0]; return a ? a.id : null; }
 
+  function detectFacesLocal(blob) {
+    if (!blob || typeof window.FaceDetector !== 'function') return Promise.resolve(null);
+    return blobToImage(blob).then(function (o) {
+      if (!o) return null;
+      var fd = new window.FaceDetector({ fastMode: true, maxDetectedFaces: 3 });
+      return fd.detect(o.img).then(function (faces) { URL.revokeObjectURL(o.url); return faces && faces.length > 0; }, function () { URL.revokeObjectURL(o.url); return null; });
+    }).catch(function () { return null; });
+  }
+
   function analyzeQueueItem(q) {
     var isVideo = q.kind === 'video';
     var src = q.thumb || (isVideo ? null : q.file);
-    return Promise.all([analyzePixels(src), isVideo ? videoInfo(q.file) : Promise.resolve(null)]).then(function (r) {
+    return Promise.all([analyzePixels(src), isVideo ? videoInfo(q.file) : Promise.resolve(null), detectFacesLocal(src)]).then(function (r) {
       var px = r[0] || { color: '', pattern: 'Solid' };
       var vi = r[1];
       var fh = filenameHints(q.file.name);
@@ -338,7 +364,7 @@
         cut: fh.cut || 'Thong',
         toy: fh.toy,
         ai: fh.ai,
-        face: null
+        face: r[2] === true ? 'visible' : (r[2] === false ? 'faceless' : null)
       };
       s.warmup = isVideo && s.duration >= 25 && s.duration <= 70;
       s.platforms = s.warmup ? ['RedGifs', 'X', 'xHamster', 'Pornhub', 'xVideos'] : ['X', 'RedGifs', 'xHamster', 'Sheer'];
@@ -445,6 +471,48 @@
         });
     }).catch(function () { return null; });
   }
+  // Per-file face check across the whole batch. If ANY file shows a face, Face Check
+  // flips to Face Visible (Private Only) and the pill names which photos.
+  function checkBatchFaces(s, aiCall) {
+    if (queueRef.length < 2) return Promise.resolve(s);
+    var faces = [];
+    var chain = Promise.resolve();
+    queueRef.forEach(function (qq, i) {
+      if (i === 0 && s.face) { if (s.face === 'visible') faces.push(i + 1); return; }
+      chain = chain.then(function () {
+        var src = qq.thumb || (qq.kind === 'image' ? qq.file : null);
+        var local = function () { return detectFacesLocal(src).then(function (v) { if (v === true) faces.push(i + 1); }); };
+        if (!aiCall) return local();
+        return analyzeQueueItem(qq).then(function (hs) { return aiCall(src, hs); }).then(function (g) {
+          if (g && !g.fallback && typeof g.faceVisible === 'boolean') { if (g.faceVisible) faces.push(i + 1); }
+          else return local();
+        }, local);
+      });
+    });
+    return chain.then(function () {
+      s.faceCount = queueRef.length;
+      s.facePhotos = faces;
+      if (faces.length) s.face = 'visible';
+      return s;
+    });
+  }
+  var queueRef = [];
+  // Server-side Gemini Vision proxy (Cloud Run + Vertex AI). Only a small resized
+  // preview JPEG is sent; nothing is stored. Returns null / {fallback:true} on any failure.
+  function serverVisionAnalyze(thumbBlob, hint) {
+    if (!VISION_ENDPOINT || !thumbBlob) return Promise.resolve(null);
+    return blobToBase64(thumbBlob).then(function (b64) {
+      var ctrl = window.AbortController ? new AbortController() : null;
+      var timer = setTimeout(function () { if (ctrl) ctrl.abort(); }, 25000);
+      return fetch(VISION_ENDPOINT, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ image: b64, mime: thumbBlob.type || 'image/jpeg', kind: hint.kind, duration: hint.duration || 0, albums: state.albums.map(function (a) { return a.name; }), platforms: PLATFORMS }),
+        signal: ctrl ? ctrl.signal : undefined
+      }).then(function (r) { clearTimeout(timer); return r.json().catch(function () { return null; }); });
+    }).catch(function () { return null; });
+  }
+
   function mergeGemini(s, g) {
     if (!g || typeof g !== 'object') return s;
     if (typeof g.color === 'string' && g.color.trim()) s.color = g.color.trim().toLowerCase();
@@ -696,10 +764,11 @@
     if (state.filters.album !== 'all') { model.albumId = state.filters.album; userAlbumPicked = true; }
 
     var fileInput = h('input', { type: 'file', accept: 'image/*,video/*', multiple: true });
+    var dropBtn = h('button', { class: 'v-btn primary', type: 'button', onclick: function () { fileInput.click(); }, text: 'Choose Photos / Videos' });
     var progress = h('div', { class: 'v-progress' });
     var drop = h('div', { class: 'v-drop' }, [
       h('p', { text: 'Choose photos or videos from this device, or drag and drop them here.' }),
-      h('button', { class: 'v-btn primary', type: 'button', onclick: function () { fileInput.click(); }, text: 'Choose Photos / Videos' }),
+      dropBtn,
       fileInput, progress
     ]);
     ['dragenter', 'dragover'].forEach(function (ev) { drop.addEventListener(ev, function (e) { e.preventDefault(); drop.classList.add('over'); }); });
@@ -710,11 +779,20 @@
     var analyzeBtn = h('button', { class: 'v-btn v-analyze', type: 'button', text: '✨ Auto-Analyze & Pre-Fill' });
     var freshBtn = h('button', { class: 'v-btn v-analyze', type: 'button', text: '↻ Fresh Copy Idea' });
     var pill = h('div', { class: 'v-detect', hidden: true, role: 'status' });
-    var analyzeBar = h('div', { class: 'v-analyze-bar' }, [h('div', { class: 'v-detail-actions v-analyze-actions' }, [analyzeBtn, freshBtn]), pill]);
+    var analyzeBar = h('div', { class: 'v-analyze-bar', hidden: true }, [h('div', { class: 'v-detail-actions v-analyze-actions' }, [analyzeBtn, freshBtn]), pill]);
 
     var queueBox = h('div', { class: 'v-queue' });
     function baseName(f) { return f.name.replace(/\.[^.]+$/, ''); }
+    function updateCompact() {
+      var has = queue.length > 0;
+      drop.classList.toggle('compact', has);
+      dropBtn.textContent = has ? '+ Add More Photos / Videos' : 'Choose Photos / Videos';
+      analyzeBar.hidden = linkMode ? false : !has;
+      saveBtn.textContent = queue.length > 1 && !linkMode ? 'Save ' + queue.length + ' Items' : 'Save Item';
+      queueRef = queue;
+    }
     function renderQueue() {
+      updateCompact();
       queueBox.textContent = '';
       queue.forEach(function (q, i) {
         var thumb = q.thumb ? h('img', { src: URL.createObjectURL(q.thumb), alt: '' }) : h('div', { class: 'v-qph', text: q.kind === 'video' ? 'VIDEO' : 'FILE' });
@@ -778,23 +856,29 @@
 
     function detectedText(s) {
       var parts = [cap1(s.color || 'color unknown'), s.pattern, s.cut];
-      if (s.kind === 'video') parts.push(fmtDur(s.duration) + ' clip'); else parts.push('photo');
+      if (s.face === 'visible') parts.push('Face Visible'); else if (s.face === 'faceless') parts.push('Faceless');
+      if (s.kind === 'video') parts.push(fmtDur(s.duration) + ' clip'); else parts.push(queue.length > 1 ? queue.length + ' files' : 'photo');
       if (s.toy) parts.push('with toy');
-      return (s.ai_used ? 'Analyzed with Gemini Vision: ' : 'Analyzed on-device: ') + parts.join(' · ');
+      var txt = (s.ai_used ? 'Gemini Vision · ' : 'On-device fallback · ') + parts.join(' · ');
+      if (s.facePhotos && s.facePhotos.length) txt += ' · Face in photo ' + s.facePhotos.join(', ') + ' — kept Private Only';
+      return txt;
     }
 
     function runAnalyze(overwrite) {
       if (!queue.length) { toast('Choose a photo or video first.'); return Promise.resolve(); }
-      pill.hidden = false; pill.textContent = 'Analyzing on this device…';
+      pill.hidden = false; pill.textContent = (getGeminiKey() || VISION_ENDPOINT) ? 'Analyzing with Gemini Vision…' : 'Analyzing on this device…';
       analyzeBtn.disabled = true; freshBtn.disabled = true;
       var q = queue[0];
       return analyzeQueueItem(q).then(function (s) {
-        if (getGeminiKey()) {
-          pill.textContent = 'Analyzing with Gemini Vision…';
-          return geminiAnalyze(q.thumb || (q.kind === 'image' ? q.file : null), s).then(function (g) { return mergeGemini(s, g); });
-        }
-        return s;
-      }).then(function (s) {
+        var hasKey = !!getGeminiKey();
+        if (!hasKey && !VISION_ENDPOINT) return checkBatchFaces(s);
+        pill.textContent = 'Analyzing with Gemini Vision…';
+        var call = hasKey ? geminiAnalyze : serverVisionAnalyze;
+        return call(q.thumb || (q.kind === 'image' ? q.file : null), s).then(function (g) {
+          if (g && !g.fallback) s = mergeGemini(s, g);
+          return checkBatchFaces(s, hasKey || g && !g.fallback ? call : null);
+        });
+            }).then(function (s) {
         lastSuggestion = s;
         applySuggestion(s, overwrite);
         pill.textContent = detectedText(s);
@@ -829,6 +913,7 @@
     var modeSeg = segmented([{ value: 'files', label: 'Upload Files' }, { value: 'link', label: 'Link Only' }], 'files', function (v) {
       linkMode = v === 'link';
       drop.hidden = linkMode; queueBox.hidden = linkMode; linkBox.hidden = !linkMode;
+      updateCompact();
     });
 
     var fields = metaFields(model, { refs: refs, hideTitle: true });
@@ -839,7 +924,7 @@
 
     var saveBtn = h('button', { class: 'v-btn primary', type: 'button', text: 'Save Item' });
     var body = [field('Add From', modeSeg), drop, analyzeBar, queueBox, linkBox].concat(fields, [
-      h('div', { class: 'v-note', text: 'Files stay in this browser only. Nothing is uploaded unless you saved a Gemini key and run analysis.' }),
+      h('div', { class: 'v-note', text: 'Files stay in this browser only. Analysis runs on this device unless Gemini Vision is available.' }),
       h('div', { class: 'v-savebar' }, [saveBtn])
     ]);
     var ref = openSheet('Add Item', body, { wide: true });

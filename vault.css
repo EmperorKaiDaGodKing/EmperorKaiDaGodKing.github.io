@@ -147,3 +147,16 @@ body.vault-open>.wrap{display:none}
   .v-overlay{align-items:center;padding:calc(env(safe-area-inset-top) + 28px) 24px calc(env(safe-area-inset-bottom) + 28px)}
   .v-sheet{border-radius:22px;max-height:calc(100vh - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 56px);max-height:calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 56px)}
 }
+
+/* Compact upload bar once files are queued */
+.v-drop.compact{display:flex;align-items:center;justify-content:center;gap:10px;padding:6px 10px;margin-bottom:10px;border-radius:12px}
+.v-drop.compact p{display:none}
+.v-drop.compact .v-btn{padding:7px 14px;font-size:13.5px;min-height:36px}
+.v-drop.compact .v-progress:empty{display:none}
+.v-drop.compact + .v-analyze-bar{margin-top:0}
+.v-queue .v-qitem img,.v-queue .v-qitem .v-qph{max-height:56px}
+@media (orientation:landscape) and (max-height:860px){
+  .v-queue{max-height:132px;overflow-y:auto}
+  .v-queue .v-qitem{padding:4px 6px}
+  .v-queue .v-qitem img,.v-queue .v-qitem .v-qph{max-height:44px;width:44px}
+}
