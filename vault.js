@@ -677,6 +677,8 @@
     options.forEach(function (o) {
       var b = h('button', { type: 'button', class: 'v-chip' + (set.indexOf(o) >= 0 ? ' on' : ''), text: o });
       b.addEventListener('click', function () {
+        // Re-read from the DOM so programmatic updates (switching queued files) stay in sync.
+        set = Array.prototype.filter.call(wrap.children, function (c) { return c.classList.contains('on'); }).map(function (c) { return c.textContent; });
         var i = set.indexOf(o); if (i >= 0) set.splice(i, 1); else set.push(o);
         b.classList.toggle('on', set.indexOf(o) >= 0);
         onChange(set.slice());
@@ -728,7 +730,7 @@
     nodes.push(field('Post Kit · Draft Caption / Copy', cap)); refs.caption = cap;
     var tags = textInput(model.tags, '#thong #pantyboy ...'); tags.addEventListener('input', function () { model.tags = tags.value; });
     nodes.push(field('Post Kit · Tags / Hashtags', tags)); refs.tags = tags;
-    var src = textInput(model.sourceLink, 'Optional link to the source file', 'url'); src.addEventListener('input', function () { model.sourceLink = src.value; });
+    var src = textInput(model.sourceLink, 'Optional link to the source file', 'url'); src.addEventListener('input', function () { model.sourceLink = src.value; }); refs.source = src;
     nodes.push(field('Post Kit · Source Link (optional)', src));
     var notes = textarea(model.notes, 'Private notes'); notes.addEventListener('input', function () { model.notes = notes.value; });
     nodes.push(field('Post Kit · Private Notes', notes)); refs.notes = notes;
@@ -756,6 +758,12 @@
     if (refs.caption) refs.caption.value = model.caption || '';
     if (refs.tags) refs.tags.value = model.tags || '';
     if (refs.notes) refs.notes.value = model.notes || '';
+    if (refs.source) refs.source.value = model.sourceLink || '';
+  }
+  var META_KEYS = ['title', 'albumId', 'cut', 'color', 'pattern', 'face', 'toy', 'status', 'platforms', 'caption', 'tags', 'sourceLink', 'notes'];
+  function copyMeta(from, to) {
+    META_KEYS.forEach(function (k) { to[k] = k === 'platforms' ? (from[k] || []).slice() : from[k]; });
+    return to;
   }
 
   /* ---------- Add Item ---------- */
@@ -788,7 +796,45 @@
     var analyzeBar = h('div', { class: 'v-analyze-bar', hidden: true }, [h('div', { class: 'v-detail-actions v-analyze-actions' }, [analyzeBtn, freshBtn]), pill]);
 
     var queueBox = h('div', { class: 'v-queue' });
+    var selected = 0;
+    var editLabel = h('div', { class: 'v-editlabel', hidden: true });
     function baseName(f) { return f.name.replace(/\.[^.]+$/, ''); }
+    function sel() { return queue[selected] || null; }
+    function noun(q) { return q && q.kind === 'video' ? 'Video' : 'Photo'; }
+    // The form edits 'model'; every change is mirrored into the selected file's own meta.
+    function flushModel() {
+      var q = sel();
+      if (q && !linkMode) copyMeta(model, q.meta);
+    }
+    function loadSelected() {
+      var q = sel();
+      if (q && !linkMode) { copyMeta(q.meta, model); model.platforms = (q.meta.platforms || []).slice(); }
+      syncRefs(refs, model);
+      updateEditLabel();
+    }
+    function updateEditLabel() {
+      var q = sel();
+      if (!q || linkMode || queue.length < 2) { editLabel.hidden = true; return; }
+      editLabel.hidden = false;
+      editLabel.textContent = 'Editing ' + noun(q) + ' ' + (selected + 1) + ' of ' + queue.length + ' (tap any photo above to switch)';
+    }
+    function selectFile(i) {
+      if (i < 0 || i >= queue.length) return;
+      flushModel();
+      selected = i;
+      loadSelected();
+      renderQueue();
+      updatePill();
+    }
+    function badgeText(q) {
+      var m = q.meta;
+      if (q.analyzing) return 'Analyzing…';
+      if (!q.analyzed) return 'Not analyzed yet';
+      var parts = [cap1(m.color || 'color unknown'), m.pattern, m.cut];
+      parts.push(m.face === 'visible' ? 'Face Visible' : 'Faceless');
+      if (m.toy) parts.push('With Toy');
+      return (q.visionUsed ? 'Gemini · ' : 'On-device · ') + parts.join(' · ');
+    }
     function updateCompact() {
       var has = queue.length > 0;
       drop.classList.toggle('compact', has);
@@ -796,115 +842,164 @@
       analyzeBar.hidden = linkMode ? false : !has;
       saveBtn.textContent = queue.length > 1 && !linkMode ? 'Save ' + queue.length + ' Items' : 'Save Item';
       queueRef = queue;
+      updateEditLabel();
     }
     function renderQueue() {
       updateCompact();
       queueBox.textContent = '';
       queue.forEach(function (q, i) {
         var thumb = q.thumb ? h('img', { src: URL.createObjectURL(q.thumb), alt: '' }) : h('div', { class: 'v-qph', text: q.kind === 'video' ? 'VIDEO' : 'FILE' });
-        var t = h('input', { type: 'text', value: q.title, placeholder: 'Teaser title' });
-        t.addEventListener('input', function () { q.title = t.value; q.autoTitle = false; });
-        queueBox.appendChild(h('div', { class: 'v-qitem' }, [thumb, t, h('button', { type: 'button', 'aria-label': 'Remove', text: '×', onclick: function () { queue.splice(i, 1); renderQueue(); } })]));
+        var t = h('input', { type: 'text', value: q.meta.title || '', placeholder: 'Teaser title' });
+        t.addEventListener('input', function () { q.meta.title = t.value; q.autoTitle = false; if (i === selected) model.title = t.value; });
+        t.addEventListener('focus', function () { if (i !== selected) selectFile(i); });
+        var badge = h('div', { class: 'v-qbadge' + (q.meta.face === 'visible' && q.analyzed ? ' face' : ''), text: badgeText(q) });
+        var main = h('div', { class: 'v-qmain' }, [t, badge]);
+        var row = h('div', { class: 'v-qitem' + (i === selected ? ' active' : ''), 'data-i': String(i) }, [thumb, main, h('button', { type: 'button', 'aria-label': 'Remove', text: '×', onclick: function (e) {
+          e.stopPropagation();
+          flushModel();
+          queue.splice(i, 1);
+          if (selected > i || selected >= queue.length) selected = Math.max(0, selected - 1);
+          loadSelected(); renderQueue(); updatePill();
+        } })]);
+        row.addEventListener('click', function (e) { if (e.target === t) return; if (i !== selected) selectFile(i); });
+        queueBox.appendChild(row);
       });
+    }
+    function newQueueItem(f, thumb) {
+      var meta = defaults();
+      if (state.filters.album !== 'all') meta.albumId = state.filters.album;
+      meta.title = baseName(f);
+      return { file: f, thumb: thumb, meta: meta, autoTitle: true, analyzed: false, analyzing: false, visionUsed: false, suggestion: null, copySeed: Math.floor(Math.random() * 14), userAlbumPicked: state.filters.album !== 'all', kind: /^video\//.test(f.type) || /\.(mov|mp4)$/i.test(f.name) ? 'video' : 'image' };
     }
     function addFiles(files) {
       var list = Array.prototype.slice.call(files || []).filter(function (f) { return /^(image|video)\//.test(f.type) || /\.(heic|heif|mov|mp4|jpe?g|png|webp)$/i.test(f.name); });
       if (!list.length) return;
+      flushModel();
+      var firstNew = queue.length;
       var n = 0; progress.textContent = 'Preparing previews…';
       var chain = Promise.resolve();
+      var added = [];
       list.forEach(function (f) {
         chain = chain.then(function () { return makeThumb(f); }).then(function (thumb) {
-          queue.push({ file: f, thumb: thumb, title: baseName(f), autoTitle: true, kind: /^video\//.test(f.type) || /\.(mov|mp4)$/i.test(f.name) ? 'video' : 'image' });
+          var q = newQueueItem(f, thumb);
+          queue.push(q); added.push(q);
           n++; progress.textContent = 'Preparing previews… ' + n + '/' + list.length;
         });
       });
-      chain.then(function () { progress.textContent = ''; renderQueue(); return runAnalyze(false, true); });
+      chain.then(function () {
+        progress.textContent = '';
+        if (firstNew === 0) selected = 0;
+        loadSelected();
+        renderQueue();
+        return analyzeItems(added, false);
+      });
     }
 
-    function kindNow() { return queue.length ? (queue[0].kind === 'video' ? 'video' : 'photo') : 'photo'; }
+    function kindOf(q) { return q && q.kind === 'video' ? 'video' : 'photo'; }
 
-    function applySuggestion(s, overwrite) {
+    // Writes one file's own analysis into that file's own meta object.
+    function applyToItem(q, s, overwrite) {
+      var m = q.meta;
       function put(key, val) {
         if (val === null || val === undefined || val === '') return;
-        var cur = model[key];
+        var cur = m[key];
         var isDefault = (key === 'cut' && cur === 'Thong') || (key === 'pattern' && cur === 'Solid') || (key === 'face' && cur === 'faceless');
         var blank = cur === '' || cur === null || (Array.isArray(cur) && !cur.length);
-        if (overwrite || blank || isDefault) model[key] = val;
+        if (overwrite || blank || isDefault) m[key] = val;
       }
       put('cut', s.cut);
       put('color', s.color);
       put('pattern', s.pattern);
       if (s.face) put('face', s.face);
-      if (s.toy && (overwrite || !model.toy)) model.toy = true;
-      if (s.albumId && (overwrite || !userAlbumPicked)) model.albumId = s.albumId;
-      if (overwrite || !(model.platforms || []).length) model.platforms = s.platforms.slice();
-      var copy = generateCopy({ cut: model.cut, color: model.color, pattern: model.pattern, toy: model.toy }, s.kind, s.warmup, copySeed);
-      var title = s.title || copy.title;
-      if (overwrite || !model.title) model.title = title;
-      if (overwrite || !model.caption) model.caption = s.caption || copy.caption;
-      if (overwrite || !model.tags) model.tags = s.tags || copy.tags;
+      if (s.toy && (overwrite || !m.toy)) m.toy = true;
+      if (s.albumId && (overwrite || !q.userAlbumPicked)) m.albumId = s.albumId;
+      if (overwrite || !(m.platforms || []).length) m.platforms = (s.platforms || []).slice();
+      var copy = generateCopy({ cut: m.cut, color: m.color, pattern: m.pattern, toy: m.toy }, s.kind, s.warmup, q.copySeed);
+      if ((overwrite || q.autoTitle || !m.title || m.title === baseName(q.file)) && (s.title || copy.title)) { m.title = s.title || copy.title; q.autoTitle = true; }
+      if (overwrite || !m.caption) m.caption = s.caption || copy.caption;
+      if (overwrite || !m.tags) m.tags = s.tags || copy.tags;
       var notes = [];
       if (s.warmup) notes.push(WARMUP_NOTE);
-      if (model.toy) notes.push(TOY_NOTE);
+      if (m.toy) notes.push(TOY_NOTE);
       if (s.geminiNotes) notes.push(s.geminiNotes);
-      if (overwrite) model.notes = notes.join('\n');
-      else notes.forEach(function (nn) { if ((model.notes || '').indexOf(nn) < 0) model.notes = model.notes ? model.notes + '\n' + nn : nn; });
-      queue.forEach(function (q, i) {
-        if (q.autoTitle || overwrite) {
-          q.title = i === 0 ? model.title : generateCopy({ cut: model.cut, color: model.color, pattern: model.pattern, toy: model.toy }, q.kind === 'video' ? 'video' : 'photo', s.warmup, copySeed + i).title;
-          q.autoTitle = true;
-        }
-      });
-      if (linkMode && (overwrite || !linkTitle.value)) linkTitle.value = model.title;
-      syncRefs(refs, model);
-      renderQueue();
+      if (m.face === 'visible' && !notes.some(function (x) { return /face/i.test(x); })) notes.push('Face visible: keep this private only, not for public posts.');
+      if (overwrite) m.notes = notes.join('\n');
+      else notes.forEach(function (nn) { if ((m.notes || '').indexOf(nn) < 0) m.notes = m.notes ? m.notes + '\n' + nn : nn; });
+      q.analyzed = true;
+      q.visionUsed = !!s.ai_used;
+      q.suggestion = s;
     }
 
-    function detectedText(s) {
-      var parts = [cap1(s.color || 'color unknown'), s.pattern, s.cut];
-      if (s.face === 'visible') parts.push('Face Visible'); else if (s.face === 'faceless') parts.push('Faceless');
-      if (s.kind === 'video') parts.push(fmtDur(s.duration) + ' clip'); else parts.push(queue.length > 1 ? queue.length + ' files' : 'photo');
-      if (s.toy) parts.push('with toy');
-      var txt = (s.ai_used ? 'Gemini Vision · ' : 'On-device fallback · ') + parts.join(' · ');
-      if (s.facePhotos && s.facePhotos.length) txt += ' · Face in photo ' + s.facePhotos.join(', ') + ' — kept Private Only';
-      return txt;
-    }
-
-    function runAnalyze(overwrite) {
-      if (!queue.length) { toast('Choose a photo or video first.'); return Promise.resolve(); }
-      pill.hidden = false; pill.textContent = (getGeminiKey() || VISION_ENDPOINT) ? 'Analyzing with Gemini Vision…' : 'Analyzing on this device…';
-      analyzeBtn.disabled = true; freshBtn.disabled = true;
-      var q = queue[0];
+    function analyzeOne(q) {
+      q.analyzing = true;
       return analyzeQueueItem(q).then(function (s) {
         var hasKey = !!getGeminiKey();
-        if (!hasKey && !VISION_ENDPOINT) return checkBatchFaces(s);
-        pill.textContent = 'Analyzing with Gemini Vision…';
-        var call = hasKey ? geminiAnalyze : serverVisionAnalyze;
+        var call = hasKey ? geminiAnalyze : (VISION_ENDPOINT ? serverVisionAnalyze : null);
+        if (!call) return s;
         return call(q.thumb || (q.kind === 'image' ? q.file : null), s).then(function (g) {
-          if (g && !g.fallback) s = mergeGemini(s, g);
-          return checkBatchFaces(s, hasKey || g && !g.fallback ? call : null);
-        });
-            }).then(function (s) {
-        lastSuggestion = s;
-        applySuggestion(s, overwrite);
-        pill.textContent = detectedText(s);
+          if (g && !g.fallback) return mergeGemini(s, g);
+          return s;
+        }, function () { return s; });
+      }).then(function (s) { q.analyzing = false; return s; }, function (e) { q.analyzing = false; throw e; });
+    }
+
+    function updatePill() {
+      if (!queue.length) { pill.hidden = true; return; }
+      pill.hidden = false;
+      var q = sel();
+      if (!q) return;
+      if (queue.some(function (x) { return x.analyzing; })) { pill.textContent = 'Analyzing ' + queue.length + (queue.length > 1 ? ' files individually…' : ' file…'); return; }
+      var txt;
+      if (queue.length > 1) {
+        txt = (q.visionUsed ? 'Gemini Vision · ' : 'On-device fallback · ') + noun(q) + ' ' + (selected + 1) + ' of ' + queue.length + ' · ' + badgeText(q).replace(/^(Gemini|On-device) · /, '');
+        var faces = [];
+        queue.forEach(function (x, i) { if (x.analyzed && x.meta.face === 'visible') faces.push(i + 1); });
+        if (faces.length) txt += ' · Face in ' + noun(q).toLowerCase() + ' ' + faces.join(', ') + ' (Private Only)';
+      } else {
+        txt = badgeText(q).replace(/^Gemini · /, 'Gemini Vision · ').replace(/^On-device · /, 'On-device fallback · ');
+      }
+      pill.textContent = txt;
+    }
+
+    function analyzeItems(items, overwrite) {
+      if (!queue.length) { toast('Choose a photo or video first.'); return Promise.resolve(); }
+      flushModel();
+      items.forEach(function (q) { q.analyzing = true; });
+      analyzeBtn.disabled = true; freshBtn.disabled = true;
+      renderQueue(); updatePill();
+      return Promise.all(items.map(function (q) {
+        return analyzeOne(q).then(function (s) { applyToItem(q, s, overwrite); }, function () { q.analyzed = false; });
+      })).then(function () {
+        loadSelected();
+        renderQueue();
+        updatePill();
       }).catch(function () {
-        pill.textContent = 'Could not analyze this file. Fill the fields manually.';
+        pill.textContent = 'Could not analyze these files. Fill the fields manually.';
       }).then(function () { analyzeBtn.disabled = false; freshBtn.disabled = false; });
     }
+    function runAnalyze(overwrite) { return analyzeItems(queue.slice(), overwrite); }
 
     function freshCopy() {
       copySeed++;
-      var s = lastSuggestion || {};
-      var sel = { cut: model.cut, color: model.color, pattern: model.pattern, toy: model.toy };
-      var copy = generateCopy(sel, kindNow(), !!s.warmup, copySeed);
-      model.title = copy.title; model.caption = copy.caption; model.tags = copy.tags;
-      queue.forEach(function (q, i) { q.title = i === 0 ? copy.title : generateCopy(sel, q.kind === 'video' ? 'video' : 'photo', !!s.warmup, copySeed + i).title; q.autoTitle = true; });
-      if (linkMode) linkTitle.value = copy.title;
-      syncRefs(refs, model);
+      if (linkMode || !queue.length) {
+        var copy0 = generateCopy({ cut: model.cut, color: model.color, pattern: model.pattern, toy: model.toy }, 'photo', false, copySeed);
+        model.title = copy0.title; model.caption = copy0.caption; model.tags = copy0.tags;
+        if (linkMode) linkTitle.value = copy0.title;
+        syncRefs(refs, model);
+        pill.hidden = false;
+        pill.textContent = 'Fresh copy idea · ' + [cap1((model.color || 'bold').toLowerCase()), model.pattern, model.cut].join(' · ');
+        return;
+      }
+      flushModel();
+      var q = sel();
+      var m = q.meta;
+      q.copySeed = (q.copySeed || 0) + 1;
+      var copy = generateCopy({ cut: m.cut, color: m.color, pattern: m.pattern, toy: m.toy }, kindOf(q), !!(q.suggestion && q.suggestion.warmup), q.copySeed + copySeed);
+      m.title = copy.title; m.caption = copy.caption; m.tags = copy.tags; q.autoTitle = true;
+      loadSelected();
       renderQueue();
       pill.hidden = false;
-      pill.textContent = 'Fresh copy idea · ' + [cap1((model.color || 'bold').toLowerCase()), model.pattern, model.cut].join(' · ');
+      pill.textContent = 'Fresh copy idea · ' + noun(q) + ' ' + (selected + 1) + ' · ' + [cap1((m.color || 'bold').toLowerCase()), m.pattern, m.cut].join(' · ');
     }
     analyzeBtn.addEventListener('click', function () {
       if (!queue.length) { if (linkMode) freshCopy(); else toast('Choose a photo or video first.'); return; }
@@ -923,21 +1018,33 @@
     });
 
     var fields = metaFields(model, { refs: refs, hideTitle: true });
-    refs.album.addEventListener('change', function () { userAlbumPicked = true; });
-    refs.title.addEventListener('input', function () {
-      if (queue.length) { queue[0].title = refs.title.value; queue[0].autoTitle = false; var inputs = queueBox.querySelectorAll('input'); if (inputs[0]) inputs[0].value = queue[0].title; }
-    });
+    refs.album.addEventListener('change', function () { var q = sel(); if (q) q.userAlbumPicked = true; });
+    // Mirror every form edit into the selected file's own metadata.
+    function mirror() {
+      flushModel();
+      var q = sel();
+      if (!q || linkMode) return;
+      var rows = queueBox.querySelectorAll('.v-qitem');
+      var row = rows[selected];
+      if (!row) return;
+      var badge = row.querySelector('.v-qbadge');
+      if (badge && q.analyzed) { badge.textContent = badgeText(q); badge.classList.toggle('face', q.meta.face === 'visible'); }
+    }
+
 
     var saveBtn = h('button', { class: 'v-btn primary', type: 'button', text: 'Save Item' });
-    var body = [field('Add From', modeSeg), drop, analyzeBar, queueBox, linkBox].concat(fields, [
+    var body = [field('Add From', modeSeg), drop, analyzeBar, queueBox, editLabel, linkBox].concat(fields, [
       h('div', { class: 'v-note', text: 'Files stay in this browser only. Analysis runs on this device unless Gemini Vision is available.' }),
       h('div', { class: 'v-savebar' }, [saveBtn])
     ]);
     var ref = openSheet('Add Item', body, { wide: true });
+    ['input', 'change', 'click'].forEach(function (ev) { ref.sheet ? ref.sheet.addEventListener(ev, function () { setTimeout(mirror, 0); }) : null; });
+    if (!ref.sheet) { var sh = editLabel.closest('.v-sheet'); if (sh) ['input', 'change', 'click'].forEach(function (ev) { sh.addEventListener(ev, function () { setTimeout(mirror, 0); }); }); }
 
     saveBtn.addEventListener('click', function () {
       var now = Date.now();
-      var base = { albumId: model.albumId, cut: model.cut, color: model.color.trim(), pattern: model.pattern, face: model.face, toy: model.toy, status: model.status, platforms: model.platforms.slice(), caption: model.caption, tags: model.tags, sourceLink: model.sourceLink.trim(), notes: model.notes };
+      flushModel();
+      var base = { albumId: model.albumId, cut: model.cut, color: (model.color || '').trim(), pattern: model.pattern, face: model.face, toy: model.toy, status: model.status, platforms: model.platforms.slice(), caption: model.caption, tags: model.tags, sourceLink: (model.sourceLink || '').trim(), notes: model.notes };
       var newItems = [];
       if (linkMode) {
         var url = linkUrl.value.trim();
@@ -946,9 +1053,12 @@
       } else {
         if (!queue.length) { toast('Choose at least one photo or video, or switch to Link Only.'); return; }
         queue.forEach(function (q, i) {
-          var t = (q.title || '').trim();
-          if (!t || t === baseName(q.file)) t = (model.title || '').trim() || t;
-          newItems.push(Object.assign({ id: uid(), kind: q.kind, title: t || 'Untitled', blob: q.file, thumb: q.thumb, mime: q.file.type, size: q.file.size, fileName: q.file.name, created: now + i, updated: now + i }, base));
+          var m = q.meta;
+          var t = (m.title || '').trim();
+          if (!t || t === baseName(q.file)) t = generateCopy({ cut: m.cut, color: m.color, pattern: m.pattern, toy: m.toy }, q.kind === 'video' ? 'video' : 'photo', false, q.copySeed || 0).title;
+          // Each file is saved with its OWN metadata, never Photo 1's.
+          newItems.push({ id: uid(), kind: q.kind, title: t || 'Untitled', blob: q.file, thumb: q.thumb, mime: q.file.type, size: q.file.size, fileName: q.file.name, created: now + i, updated: now + i,
+            albumId: m.albumId, cut: m.cut, color: (m.color || '').trim(), pattern: m.pattern, face: m.face, toy: !!m.toy, status: m.status, platforms: (m.platforms || []).slice(), caption: m.caption, tags: m.tags, sourceLink: (m.sourceLink || '').trim(), notes: m.notes });
         });
       }
       saveBtn.disabled = true;
