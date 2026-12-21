@@ -160,3 +160,5 @@ body.vault-open>.wrap{display:none}
   .v-queue .v-qitem{padding:4px 6px}
   .v-queue .v-qitem img,.v-queue .v-qitem .v-qph{max-height:44px;width:44px}
 }
+/* Keep queued previews from collapsing inside the flex-column sheet */
+.v-sheet>*{flex-shrink:0}
