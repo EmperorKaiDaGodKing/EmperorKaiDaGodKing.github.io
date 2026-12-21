@@ -129,3 +129,21 @@ body.vault-open>.wrap{display:none}
 /* Keep the mode labels fully visible: size tabs to their text instead of equal halves. */
 .v-switch button{flex:1 1 auto;min-width:max-content;overflow:visible;text-overflow:clip}
 .v-switch{max-width:460px}
+
+/* Auto-analyze controls */
+.v-analyze-bar{margin:-4px 0 14px}
+.v-analyze-actions{margin-bottom:8px}
+.v-btn.v-analyze{border-color:var(--v-gold);color:var(--v-gold2);background:linear-gradient(180deg,rgba(212,175,55,.16),rgba(212,175,55,.06));box-shadow:inset 0 0 0 1px rgba(240,217,140,.08)}
+.v-detect{display:inline-block;font-size:12px;color:var(--v-gold2);border:1px solid var(--v-line);border-radius:999px;padding:5px 11px;background:rgba(212,175,55,.08);max-width:100%}
+
+/* Modal spacing: keep the header fully visible below browser bars and safe areas */
+.v-overlay{align-items:flex-end;justify-content:center;padding:calc(env(safe-area-inset-top) + 12px) 0 0}
+.v-sheet{display:flex;flex-direction:column;max-height:calc(100vh - env(safe-area-inset-top) - 12px);max-height:calc(100dvh - env(safe-area-inset-top) - 12px);padding:0 16px;overflow-y:auto;overscroll-behavior:contain}
+.v-sheet-head{position:sticky;top:0;margin:0 -16px 12px;padding:14px 16px 10px;background:#17151c;border-bottom:1px solid var(--v-faint);z-index:3}
+.v-sheet>*:last-child{margin-bottom:calc(16px + env(safe-area-inset-bottom))}
+.v-savebar{position:sticky;bottom:0;z-index:3;display:flex;gap:8px;margin:14px -16px 0!important;padding:12px 16px calc(12px + env(safe-area-inset-bottom));background:linear-gradient(180deg,rgba(14,13,17,.85),#0e0d11 40%);border-top:1px solid var(--v-line)}
+.v-savebar .v-btn{flex:1}
+@media (min-width:720px){
+  .v-overlay{align-items:center;padding:calc(env(safe-area-inset-top) + 28px) 24px calc(env(safe-area-inset-bottom) + 28px)}
+  .v-sheet{border-radius:22px;max-height:calc(100vh - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 56px);max-height:calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 56px)}
+}

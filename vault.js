@@ -166,6 +166,303 @@
     return Promise.resolve(null);
   }
 
+
+  /* ---------- On-device analyzer (canvas + file metadata, fully offline) ---------- */
+  var CROSS_PROMO = 'Warm-ups on RedGifs: kaithagodking | More at allmylinks.com/blkmalethonger8';
+  var TOY_NOTE = 'Toy-only X posts → Gay Twitter or Femboy NSFW. Keep faceless for public posts.';
+  var WARMUP_NOTE = '40–60s RedGifs warm-up ready';
+  var GEMINI_KEY = 'kaidagod_vault_gemini_key';
+  var GEMINI_MODEL = 'gemini-2.5-flash';
+
+  function getGeminiKey() { try { return (localStorage.getItem(GEMINI_KEY) || '').trim(); } catch (e) { return ''; } }
+
+  function videoInfo(file) {
+    return new Promise(function (res) {
+      var u = URL.createObjectURL(file), v = document.createElement('video');
+      var done = false;
+      function finish(info) { if (done) return; done = true; URL.revokeObjectURL(u); res(info); }
+      v.muted = true; v.preload = 'metadata'; v.playsInline = true; v.setAttribute('playsinline', '');
+      v.onloadedmetadata = function () {
+        var dd = v.duration;
+        if (!isFinite(dd)) {
+          v.ontimeupdate = function () { v.ontimeupdate = null; finish({ duration: isFinite(v.duration) ? v.duration : 0, width: v.videoWidth, height: v.videoHeight }); try { v.currentTime = 0; } catch (e) {} };
+          try { v.currentTime = 1e7; } catch (e) { finish({ duration: 0, width: v.videoWidth, height: v.videoHeight }); }
+          return;
+        }
+        finish({ duration: dd, width: v.videoWidth, height: v.videoHeight });
+      };
+      v.onerror = function () { finish({ duration: 0, width: 0, height: 0 }); };
+      setTimeout(function () { finish({ duration: 0, width: 0, height: 0 }); }, 8000);
+      v.src = u;
+    });
+  }
+  function blobToImage(blob) {
+    return new Promise(function (res) {
+      if (!blob) return res(null);
+      var u = URL.createObjectURL(blob), img = new Image();
+      img.onload = function () { res({ img: img, url: u }); };
+      img.onerror = function () { URL.revokeObjectURL(u); res(null); };
+      img.src = u;
+    });
+  }
+  function rgb2hsl(r, g, b) {
+    r /= 255; g /= 255; b /= 255;
+    var max = Math.max(r, g, b), min = Math.min(r, g, b), l = (max + min) / 2, hh = 0, s = 0;
+    if (max !== min) {
+      var dd = max - min;
+      s = l > 0.5 ? dd / (2 - max - min) : dd / (max + min);
+      if (max === r) hh = (g - b) / dd + (g < b ? 6 : 0);
+      else if (max === g) hh = (b - r) / dd + 2;
+      else hh = (r - g) / dd + 4;
+      hh *= 60;
+    }
+    return [hh, s, l];
+  }
+  function hueDist(a, b) { var dd = Math.abs(a - b) % 360; return dd > 180 ? 360 - dd : dd; }
+
+  function analyzePixels(blob) {
+    return blobToImage(blob).then(function (o) {
+      if (!o) return null;
+      var N = 96, c = document.createElement('canvas');
+      c.width = N; c.height = N;
+      var ctx = c.getContext('2d', { willReadFrequently: true });
+      ctx.drawImage(o.img, 0, 0, N, N);
+      URL.revokeObjectURL(o.url);
+      var d = ctx.getImageData(0, 0, N, N).data;
+      var L = new Float32Array(N * N);
+      var buckets = {}, vividTotal = 0, neutral = { black: 0, white: 0, silver: 0, cream: 0 }, allTotal = 0;
+      var bright = 0;
+      for (var i = 0, p = 0; i < d.length; i += 4, p++) {
+        var r = d[i], g = d[i + 1], b = d[i + 2];
+        var hsl = rgb2hsl(r, g, b), hu = hsl[0], sa = hsl[1], li = hsl[2];
+        L[p] = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        var x = p % N, y = Math.floor(p / N);
+        var dx = (x - N / 2) / (N / 2), dy = (y - N / 2) / (N / 2);
+        var w = 1 + 0.8 * Math.max(0, 1 - Math.sqrt(dx * dx + dy * dy));
+        allTotal += w;
+        if (L[p] > 235) bright++;
+        if (sa < 0.16 || li < 0.07) {
+          if (li < 0.14) neutral.black += w;
+          else if (li > 0.9) neutral.white += w;
+          else if (li > 0.72) neutral.cream += w;
+          else neutral.silver += w;
+          continue;
+        }
+        var skin = (hu >= 8 && hu <= 45 && sa >= 0.15 && sa <= 0.7 && li >= 0.22 && li <= 0.82);
+        var vw = w * (skin ? 0.05 : 1) * (li < 0.14 ? 0.4 : 1) * Math.min(1, sa / 0.35);
+        var key = Math.floor(hu / 10) % 36;
+        var bk = buckets[key] || (buckets[key] = { w: 0, h: 0, s: 0, l: 0 });
+        bk.w += vw; bk.h += hu * vw; bk.s += sa * vw; bk.l += li * vw;
+        vividTotal += vw;
+      }
+      var edgeSum = 0, edgeCount = 0, fineEdges = 0;
+      for (var yy = 1; yy < N - 1; yy++) for (var xx = 1; xx < N - 1; xx++) {
+        var idx = yy * N + xx;
+        var gx = L[idx + 1] - L[idx - 1], gy = L[idx + N] - L[idx - N];
+        var m = Math.sqrt(gx * gx + gy * gy);
+        edgeSum += m; edgeCount++;
+        if (m > 28) fineEdges++;
+      }
+      var edgeMean = edgeSum / edgeCount, fineRatio = fineEdges / edgeCount;
+      var list = Object.keys(buckets).map(function (k) { return buckets[k]; });
+      var hueVariety = list.filter(function (bk) { return bk.w > vividTotal * 0.06; }).length;
+      var vividShare = vividTotal / Math.max(allTotal, 1);
+      var sorted = list.slice().sort(function (a, b) { return b.w - a.w; });
+      var top = sorted[0];
+      var color;
+      var neutralTop = Object.keys(neutral).sort(function (a, b) { return neutral[b] - neutral[a]; })[0];
+      if (top && vividShare > 0.10 && top.w > vividTotal * 0.22) {
+        var th = top.h / top.w, ts = top.s / top.w, tl = top.l / top.w;
+        color = nameHue(th, ts, tl);
+        var second = sorted.filter(function (bk) { return bk !== top && hueDist(bk.h / bk.w, th) > 40; })[0];
+        var neutralShare = neutral[neutralTop] / Math.max(allTotal, 1);
+        if (second && second.w > top.w * 0.45) color = color + ' & ' + nameHue(second.h / second.w, second.s / second.w, second.l / second.w);
+        else if ((neutralTop === 'black' || neutralTop === 'white') && neutralShare > 0.28 && neutralShare > (top.w / Math.max(allTotal, 1)) * 0.8) color = neutralTop + ' & ' + color;
+      } else {
+        color = neutralTop;
+      }
+      var pattern;
+      var brightRatio = bright / (N * N);
+      if (hueVariety >= 4 && vividShare > 0.18) pattern = 'Print';
+      else if (fineRatio > 0.16 && hueVariety <= 3) pattern = 'Lace / Mesh';
+      else if (brightRatio > 0.015 && edgeMean < 22 && fineRatio < 0.12) pattern = 'Satin / Metallic';
+      else pattern = 'Solid';
+      return { color: color, pattern: pattern, stats: { vividShare: vividShare, hueVariety: hueVariety, edgeMean: edgeMean, fineRatio: fineRatio, brightRatio: brightRatio } };
+    });
+  }
+  function nameHue(hu, s, l) {
+    if (hu < 10 || hu >= 345) return l < 0.38 ? 'crimson red' : (l > 0.72 ? 'soft pink' : 'red');
+    if (hu < 20) return l < 0.4 ? 'crimson red' : 'red';
+    if (hu < 38) return l > 0.7 ? 'peach' : 'coral';
+    if (hu < 48) return l < 0.55 ? 'gold' : 'yellow';
+    if (hu < 68) return 'yellow';
+    if (hu < 95) return 'lime green';
+    if (hu < 150) return l > 0.7 ? 'mint' : 'emerald green';
+    if (hu < 175) return 'mint';
+    if (hu < 200) return 'sky blue';
+    if (hu < 250) return l > 0.68 ? 'sky blue' : (l < 0.45 ? 'cobalt blue' : 'blue');
+    if (hu < 290) return l > 0.72 ? 'lavender' : 'royal purple';
+    return l > 0.72 ? 'soft pink' : 'hot pink';
+  }
+
+  function filenameHints(name) {
+    var n = ' ' + (name || '').toLowerCase().replace(/[_\-\.]+/g, ' ') + ' ';
+    var cut = null;
+    if (/side ?tie/.test(n)) cut = 'Side-Tie G-String';
+    else if (/g ?string|gstring/.test(n)) cut = 'G-String';
+    else if (/cheeky/.test(n)) cut = 'Cheeky Brief';
+    else if (/bikini/.test(n)) cut = 'Low-Rise Bikini Brief';
+    else if (/thong/.test(n)) cut = 'Thong';
+    var toy = /\b(toy|dildo|plug|wand)\b/.test(n);
+    var ai = /\b(ai|gemini|grok|anime)\b/.test(n);
+    var colors = ['hot pink', 'soft pink', 'pink', 'crimson red', 'red', 'lime green', 'emerald green', 'green', 'mint', 'cobalt blue', 'sky blue', 'blue', 'royal purple', 'purple', 'lavender', 'gold', 'yellow', 'coral', 'peach', 'black', 'white', 'cream', 'silver', 'orange', 'neon'];
+    var color = null;
+    colors.forEach(function (cn) { if (!color && new RegExp('\\b' + cn + '\\b').test(n)) color = cn; });
+    return { cut: cut, toy: toy, ai: ai, color: color };
+  }
+  function fmtDur(s) { s = Math.round(s || 0); return Math.floor(s / 60) + ':' + ('0' + (s % 60)).slice(-2); }
+  function findAlbum(name) { var a = state.albums.filter(function (x) { return x.name.toLowerCase() === String(name).toLowerCase(); })[0]; return a ? a.id : null; }
+
+  function analyzeQueueItem(q) {
+    var isVideo = q.kind === 'video';
+    var src = q.thumb || (isVideo ? null : q.file);
+    return Promise.all([analyzePixels(src), isVideo ? videoInfo(q.file) : Promise.resolve(null)]).then(function (r) {
+      var px = r[0] || { color: '', pattern: 'Solid' };
+      var vi = r[1];
+      var fh = filenameHints(q.file.name);
+      var s = {
+        kind: isVideo ? 'video' : 'photo',
+        duration: vi ? vi.duration : 0,
+        color: fh.color || px.color || '',
+        pattern: px.pattern || 'Solid',
+        cut: fh.cut || 'Thong',
+        toy: fh.toy,
+        ai: fh.ai,
+        face: null
+      };
+      s.warmup = isVideo && s.duration >= 25 && s.duration <= 70;
+      s.platforms = s.warmup ? ['RedGifs', 'X', 'xHamster', 'Pornhub', 'xVideos'] : ['X', 'RedGifs', 'xHamster', 'Sheer'];
+      var album = null;
+      if (s.toy) album = findAlbum('Toy Sets');
+      else if (s.ai) album = findAlbum('AI vs Real');
+      else if (s.warmup) album = findAlbum('Warm-Up Clips');
+      s.albumId = album;
+      return s;
+    });
+  }
+
+  function cap1(s) { return s ? s.charAt(0).toUpperCase() + s.slice(1) : s; }
+  function cutTag(cut) { return '#' + cut.replace(/[^A-Za-z]/g, ''); }
+  function colorTag(color) { return color ? '#' + color.replace(/&/g, ' ').split(/\s+/).filter(Boolean).map(cap1).join('') : ''; }
+  function patternWord(p) { return p === 'Lace / Mesh' ? 'lace' : p === 'Satin / Metallic' ? 'satin' : p === 'Print' ? 'print' : ''; }
+
+  var TITLE_TEMPLATES = [
+    function (d) { return cap1(d.color) + ' ' + d.cutLower + ' ' + (d.video ? 'warm-up' : 'tease') + ' — wait for the turn'; },
+    function (d) { return cap1(d.color) + (d.pw ? ' ' + d.pw : '') + ' ' + d.cutLower + ' — slow reveal'; },
+    function (d) { return cap1(d.color) + ' ' + (d.pw ? d.pw + ' ' : '') + d.cutLower + ' tease — locs down'; },
+    function (d) { return 'Locs down, ' + d.color + ' ' + d.cutLower + ' out'; },
+    function (d) { return 'Turn around: the ' + d.color + ' ' + d.cutLower + ' reveal'; },
+    function (d) { return d.cut + ' check — ' + d.color + (d.pw ? ' ' + d.pw : '') + ', royal attitude'; },
+    function (d) { return 'Pantyboy energy in ' + d.color + ' — ' + d.cutLower + ' edition'; },
+    function (d) { return 'The ' + d.color + ' ' + d.cutLower + ' drop you waited for'; },
+    function (d) { return 'Close-up: ' + d.color + (d.pw ? ' ' + d.pw : '') + ' ' + d.cutLower; },
+    function (d) { return cap1(d.color) + ' ' + d.cutLower + ', booty out — rate the fit'; },
+    function (d) { return 'Royal ' + d.color + ' ' + d.cutLower + ' — which angle wins?'; },
+    function (d) { return 'Thong collector pull: ' + d.color + ' ' + d.cutLower; },
+    function (d) { return 'Would you stop scrolling for ' + d.color + '? ' + d.cut + ' reveal'; },
+    function (d) { return cap1(d.color) + ' ' + d.cutLower + (d.video ? ' on loop' : ' mirror shot') + ' — stay till the end'; }
+  ];
+  var CAPTION_TEMPLATES = [
+    function (d) { return 'Pulled the ' + d.color + (d.pw ? ' ' + d.pw : '') + ' ' + d.cutLower + ' from the collection and had to show it off. Locs down, booty out, royal attitude. Which angle is your favorite?'; },
+    function (d) { return cap1(d.color) + ' ' + d.cutLower + ' today. Slow turn, clean lines, no apologies. Tell me if this pair makes the rotation.'; },
+    function (d) { return 'Thong collector check: ' + d.color + (d.pw ? ' ' + d.pw : '') + ' ' + d.cutLower + '. Pantyboy energy with a royal attitude. Drop a comment if you want the next pair.'; },
+    function (d) { return 'New ' + d.cutLower + ' fit: ' + d.color + '. Wait for the turn at the end. Rate it from 1 to 10.'; },
+    function (d) { return 'The ' + d.color + ' ' + d.cutLower + ' hits different from the back. Locs down, booty out. Save this one for later.'; },
+    function (d) { return cap1((d.pw ? d.pw + ' ' : '') + d.cutLower) + ' in ' + d.color + ', straight from the archive. Confident, playful, and made to be looked at twice.'; }
+  ];
+
+  function describe(sel, kind, warmup) {
+    var color = (sel.color || '').trim().toLowerCase() || 'bold';
+    return { color: color, cut: sel.cut || 'Thong', cutLower: (sel.cut || 'Thong').toLowerCase(), pw: patternWord(sel.pattern), video: kind === 'video', warmup: warmup, toy: !!sel.toy };
+  }
+  function generateCopy(sel, kind, warmup, seed) {
+    var d = describe(sel, kind, warmup);
+    var ti = ((seed % TITLE_TEMPLATES.length) + TITLE_TEMPLATES.length) % TITLE_TEMPLATES.length;
+    var ci = ((Math.floor(seed / 2)) % CAPTION_TEMPLATES.length + CAPTION_TEMPLATES.length) % CAPTION_TEMPLATES.length;
+    var title = TITLE_TEMPLATES[ti](d);
+    if (d.toy && seed % 2 === 0) title += ' — toy session';
+    if (d.warmup && ti % 3 === 1 && title.indexOf('warm-up') < 0) title += ' — warm-up loop';
+    var caption = CAPTION_TEMPLATES[ci](d);
+    if (d.toy) caption += ' Toy session energy all the way through.';
+    caption += '\n\n' + CROSS_PROMO;
+    var tags = ['#GayBlack', '#Pantyboy', '#BlackMaleBooty', '#BootyBoys', '#BoysInThongs', cutTag(d.cut)];
+    var ct = colorTag(sel.color); if (ct) tags.push(ct);
+    if (sel.pattern === 'Lace / Mesh') tags.push('#Lace');
+    else if (sel.pattern === 'Satin / Metallic') tags.push('#Satin');
+    else if (sel.pattern === 'Print') tags.push('#Print');
+    if (d.toy) tags.push('#ToyPlay');
+    tags.push('#18Plus');
+    return { title: title, caption: caption, tags: tags.join(' ') };
+  }
+
+  function blobToBase64(blob) {
+    return blobToDataURL(blob).then(function (d) { return d.split(',')[1]; });
+  }
+  function geminiAnalyze(thumbBlob, hint) {
+    var key = getGeminiKey();
+    if (!key || !thumbBlob) return Promise.resolve(null);
+    return blobToBase64(thumbBlob).then(function (b64) {
+      var prompt = 'You help an adult content creator catalog his own photos and clips of himself wearing men\'s underwear. ' +
+        'Look at this preview image and reply with ONLY a JSON object with these keys: ' +
+        'title (short punchy teaser title), color (plain color name of the underwear, e.g. "hot pink"), ' +
+        'cut (exactly one of: "Thong", "G-String", "Side-Tie G-String", "Cheeky Brief", "Low-Rise Bikini Brief"), ' +
+        'pattern (exactly one of: "Solid", "Print", "Lace / Mesh", "Satin / Metallic"), ' +
+        'faceVisible (boolean, true if the face is clearly visible), hasToy (boolean), ' +
+        'album (one of: ' + state.albums.map(function (a) { return '"' + a.name + '"'; }).join(', ') + '), ' +
+        'platforms (array from: ' + PLATFORMS.join(', ') + '), ' +
+        'caption (playful confident plain-text caption, no emojis, ending with: ' + CROSS_PROMO + '), ' +
+        'tags (space-separated hashtags), notes (short private note). ' +
+        'Context: media type ' + hint.kind + (hint.duration ? ', duration ' + Math.round(hint.duration) + 's' : '') + '.';
+      var ctrl = window.AbortController ? new AbortController() : null;
+      var timer = setTimeout(function () { if (ctrl) ctrl.abort(); }, 20000);
+      return fetch('https://generativelanguage.googleapis.com/v1beta/models/' + GEMINI_MODEL + ':generateContent', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: prompt }, { inline_data: { mime_type: thumbBlob.type || 'image/jpeg', data: b64 } }] }],
+          generationConfig: { responseMimeType: 'application/json', temperature: 0.8 }
+        }),
+        signal: ctrl ? ctrl.signal : undefined
+      }).then(function (r) { clearTimeout(timer); if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+        .then(function (j) {
+          var txt = j && j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts && j.candidates[0].content.parts[0].text;
+          if (!txt) throw new Error('empty response');
+          var fence = String.fromCharCode(96, 96, 96);
+          txt = txt.trim();
+          if (txt.indexOf(fence) === 0) txt = txt.slice(fence.length).replace(/^json/, '').trim();
+          if (txt.lastIndexOf(fence) === txt.length - fence.length && txt.length >= fence.length) txt = txt.slice(0, txt.length - fence.length).trim();
+          return JSON.parse(txt);
+        });
+    }).catch(function () { return null; });
+  }
+  function mergeGemini(s, g) {
+    if (!g || typeof g !== 'object') return s;
+    if (typeof g.color === 'string' && g.color.trim()) s.color = g.color.trim().toLowerCase();
+    if (CUTS.indexOf(g.cut) >= 0) s.cut = g.cut;
+    if (PATTERNS.indexOf(g.pattern) >= 0) s.pattern = g.pattern;
+    if (typeof g.faceVisible === 'boolean') s.face = g.faceVisible ? 'visible' : 'faceless';
+    if (typeof g.hasToy === 'boolean' && g.hasToy) s.toy = true;
+    if (typeof g.album === 'string') { var a = findAlbum(g.album); if (a) s.albumId = a; }
+    if (Array.isArray(g.platforms)) { var p = g.platforms.filter(function (x) { return PLATFORMS.indexOf(x) >= 0; }); if (p.length) s.platforms = p; }
+    if (typeof g.title === 'string' && g.title.trim()) s.title = g.title.trim();
+    if (typeof g.caption === 'string' && g.caption.trim()) s.caption = g.caption.trim().indexOf('allmylinks.com/blkmalethonger8') >= 0 ? g.caption.trim() : g.caption.trim() + '\n\n' + CROSS_PROMO;
+    if (typeof g.tags === 'string' && g.tags.trim()) s.tags = g.tags.trim();
+    else if (Array.isArray(g.tags)) s.tags = g.tags.join(' ');
+    if (typeof g.notes === 'string' && g.notes.trim()) s.geminiNotes = g.notes.trim();
+    s.ai_used = true;
+    return s;
+  }
+
   /* ---------- PIN (optional, stored only in this browser) ---------- */
   function getPinRecord() { try { return JSON.parse(localStorage.getItem(PIN_KEY) || 'null'); } catch (e) { return null; } }
   function randomSalt() { var a = new Uint8Array(16); crypto.getRandomValues(a); return Array.prototype.map.call(a, function (b) { return ('0' + b.toString(16)).slice(-2); }).join(''); }
@@ -260,7 +557,13 @@
       h('h3', { text: title }),
       h('button', { class: 'v-x', type: 'button', 'aria-label': 'Close', onclick: close, text: '×' })
     ]));
-    bodyNodes.forEach(function (n) { if (n) sheet.appendChild(n); });
+    var footer = null;
+    bodyNodes.forEach(function (n) {
+      if (!n) return;
+      if (n.classList && n.classList.contains('v-savebar')) { footer = n; return; }
+      sheet.appendChild(n);
+    });
+    if (footer) sheet.appendChild(footer);
     ov.appendChild(sheet);
     ov.addEventListener('click', function (e) { if (e.target === ov) close(); });
     document.body.appendChild(ov);
@@ -318,45 +621,79 @@
   /* shared metadata fields for add + edit. model is mutated in place. */
   function metaFields(model, opts) {
     opts = opts || {};
+    var refs = opts.refs || {};
     var nodes = [];
     var title = null;
-    if (!opts.noTitle) { title = textInput(model.title, 'Teaser title'); title.addEventListener('input', function () { model.title = title.value; }); nodes.push(field('Title / Teaser Title', title)); }
+    if (!opts.noTitle) { title = textInput(model.title, 'Teaser title'); title.addEventListener('input', function () { model.title = title.value; }); if (!opts.hideTitle) nodes.push(field('Title / Teaser Title', title)); refs.title = title; }
     var album = selectEl(albumOptions(), model.albumId);
     album.addEventListener('change', function () { model.albumId = album.value; });
     var cut = selectEl(CUTS.map(function (c) { return { value: c, label: c }; }), model.cut || 'Thong');
     cut.addEventListener('change', function () { model.cut = cut.value; });
     nodes.push(h('div', { class: 'v-row2' }, [field('Album', album), field('Cut', cut)]));
+    refs.album = album; refs.cut = cut;
     var color = textInput(model.color, 'e.g. black, red, lime green');
     color.addEventListener('input', function () { model.color = color.value; });
     var pattern = selectEl(PATTERNS.map(function (p) { return { value: p, label: p }; }), model.pattern || 'Solid');
     pattern.addEventListener('change', function () { model.pattern = pattern.value; });
     nodes.push(h('div', { class: 'v-row2' }, [field('Color', color), field('Pattern', pattern)]));
-    nodes.push(field('Face Check', segmented([
+    refs.color = color; refs.pattern = pattern;
+    var faceSeg = segmented([
       { value: 'faceless', label: 'Faceless (Public-Safe)', tone: 'safe' },
-      { value: 'visible', label: 'Face Visible (Private Only)', tone: 'visible' }
-    ], model.face || 'faceless', function (v) { model.face = v; }, 'face')));
-    nodes.push(field('Toy', segmented([
+      { value: 'visible', label: 'Face Visible (Private Only)' , tone: 'visible' }
+    ], model.face || 'faceless', function (v) { model.face = v; }, 'face');
+    nodes.push(field('Face Check', faceSeg)); refs.face = faceSeg;
+    var toySeg = segmented([
       { value: 'no', label: 'No Toy' }, { value: 'yes', label: 'With Toy' }
-    ], model.toy ? 'yes' : 'no', function (v) { model.toy = v === 'yes'; })));
-    nodes.push(field('Status', segmented(STATUSES.map(function (s) { return { value: s, label: s }; }), model.status || 'Raw', function (v) { model.status = v; })));
-    nodes.push(field('Target Platforms', chipMulti(PLATFORMS, model.platforms || [], function (v) { model.platforms = v; })));
+    ], model.toy ? 'yes' : 'no', function (v) { model.toy = v === 'yes'; });
+    nodes.push(field('Toy', toySeg)); refs.toy = toySeg;
+    var statusSeg = segmented(STATUSES.map(function (s) { return { value: s, label: s }; }), model.status || 'Raw', function (v) { model.status = v; });
+    nodes.push(field('Status', statusSeg)); refs.status = statusSeg;
+    var platChips = chipMulti(PLATFORMS, model.platforms || [], function (v) { model.platforms = v; });
+    nodes.push(field('Target Platforms', platChips)); refs.platforms = platChips;
     var cap = textarea(model.caption, 'Draft caption or copy'); cap.addEventListener('input', function () { model.caption = cap.value; });
-    nodes.push(field('Post Kit · Draft Caption / Copy', cap));
+    nodes.push(field('Post Kit · Draft Caption / Copy', cap)); refs.caption = cap;
     var tags = textInput(model.tags, '#thong #pantyboy ...'); tags.addEventListener('input', function () { model.tags = tags.value; });
-    nodes.push(field('Post Kit · Tags / Hashtags', tags));
+    nodes.push(field('Post Kit · Tags / Hashtags', tags)); refs.tags = tags;
     var src = textInput(model.sourceLink, 'Optional link to the source file', 'url'); src.addEventListener('input', function () { model.sourceLink = src.value; });
     nodes.push(field('Post Kit · Source Link (optional)', src));
     var notes = textarea(model.notes, 'Private notes'); notes.addEventListener('input', function () { model.notes = notes.value; });
-    nodes.push(field('Post Kit · Private Notes', notes));
+    nodes.push(field('Post Kit · Private Notes', notes)); refs.notes = notes;
     return nodes;
+  }
+  function setSeg(seg, value) {
+    if (!seg) return;
+    Array.prototype.forEach.call(seg.children, function (b) {
+      var on = b.getAttribute('data-v') === value;
+      var tone = '';
+      if (seg.classList.contains('face')) tone = value === 'visible' ? ' visible' : ' safe';
+      b.className = on ? 'on' + tone : '';
+    });
+  }
+  function syncRefs(refs, model) {
+    if (refs.title) refs.title.value = model.title || '';
+    if (refs.album && model.albumId) refs.album.value = model.albumId;
+    if (refs.cut) refs.cut.value = model.cut || 'Thong';
+    if (refs.color) refs.color.value = model.color || '';
+    if (refs.pattern) refs.pattern.value = model.pattern || 'Solid';
+    setSeg(refs.face, model.face || 'faceless');
+    setSeg(refs.toy, model.toy ? 'yes' : 'no');
+    setSeg(refs.status, model.status || 'Raw');
+    if (refs.platforms) Array.prototype.forEach.call(refs.platforms.children, function (b) { b.classList.toggle('on', (model.platforms || []).indexOf(b.textContent) >= 0); });
+    if (refs.caption) refs.caption.value = model.caption || '';
+    if (refs.tags) refs.tags.value = model.tags || '';
+    if (refs.notes) refs.notes.value = model.notes || '';
   }
 
   /* ---------- Add Item ---------- */
   function openAdd() {
-    var queue = []; // {file, thumb, title, kind}
+    var queue = []; // {file, thumb, title, kind, autoTitle}
     var linkMode = false;
     var model = defaults();
-    if (state.filters.album !== 'all') model.albumId = state.filters.album;
+    var refs = {};
+    var copySeed = Math.floor(Math.random() * 14);
+    var lastSuggestion = null;
+    var userAlbumPicked = false;
+    if (state.filters.album !== 'all') { model.albumId = state.filters.album; userAlbumPicked = true; }
 
     var fileInput = h('input', { type: 'file', accept: 'image/*,video/*', multiple: true });
     var progress = h('div', { class: 'v-progress' });
@@ -370,13 +707,19 @@
     drop.addEventListener('drop', function (e) { if (e.dataTransfer && e.dataTransfer.files) addFiles(e.dataTransfer.files); });
     fileInput.addEventListener('change', function () { addFiles(fileInput.files); fileInput.value = ''; });
 
+    var analyzeBtn = h('button', { class: 'v-btn v-analyze', type: 'button', text: '✨ Auto-Analyze & Pre-Fill' });
+    var freshBtn = h('button', { class: 'v-btn v-analyze', type: 'button', text: '↻ Fresh Copy Idea' });
+    var pill = h('div', { class: 'v-detect', hidden: true, role: 'status' });
+    var analyzeBar = h('div', { class: 'v-analyze-bar' }, [h('div', { class: 'v-detail-actions v-analyze-actions' }, [analyzeBtn, freshBtn]), pill]);
+
     var queueBox = h('div', { class: 'v-queue' });
+    function baseName(f) { return f.name.replace(/\.[^.]+$/, ''); }
     function renderQueue() {
       queueBox.textContent = '';
       queue.forEach(function (q, i) {
         var thumb = q.thumb ? h('img', { src: URL.createObjectURL(q.thumb), alt: '' }) : h('div', { class: 'v-qph', text: q.kind === 'video' ? 'VIDEO' : 'FILE' });
         var t = h('input', { type: 'text', value: q.title, placeholder: 'Teaser title' });
-        t.addEventListener('input', function () { q.title = t.value; });
+        t.addEventListener('input', function () { q.title = t.value; q.autoTitle = false; });
         queueBox.appendChild(h('div', { class: 'v-qitem' }, [thumb, t, h('button', { type: 'button', 'aria-label': 'Remove', text: '×', onclick: function () { queue.splice(i, 1); renderQueue(); } })]));
       });
     }
@@ -387,12 +730,98 @@
       var chain = Promise.resolve();
       list.forEach(function (f) {
         chain = chain.then(function () { return makeThumb(f); }).then(function (thumb) {
-          queue.push({ file: f, thumb: thumb, title: queue.length === 0 && model.title ? model.title : f.name.replace(/\.[^.]+$/, ''), kind: /^video\//.test(f.type) || /\.(mov|mp4)$/i.test(f.name) ? 'video' : 'image' });
+          queue.push({ file: f, thumb: thumb, title: baseName(f), autoTitle: true, kind: /^video\//.test(f.type) || /\.(mov|mp4)$/i.test(f.name) ? 'video' : 'image' });
           n++; progress.textContent = 'Preparing previews… ' + n + '/' + list.length;
         });
       });
-      chain.then(function () { progress.textContent = ''; renderQueue(); });
+      chain.then(function () { progress.textContent = ''; renderQueue(); return runAnalyze(false, true); });
     }
+
+    function kindNow() { return queue.length ? (queue[0].kind === 'video' ? 'video' : 'photo') : 'photo'; }
+
+    function applySuggestion(s, overwrite) {
+      function put(key, val) {
+        if (val === null || val === undefined || val === '') return;
+        var cur = model[key];
+        var isDefault = (key === 'cut' && cur === 'Thong') || (key === 'pattern' && cur === 'Solid') || (key === 'face' && cur === 'faceless');
+        var blank = cur === '' || cur === null || (Array.isArray(cur) && !cur.length);
+        if (overwrite || blank || isDefault) model[key] = val;
+      }
+      put('cut', s.cut);
+      put('color', s.color);
+      put('pattern', s.pattern);
+      if (s.face) put('face', s.face);
+      if (s.toy && (overwrite || !model.toy)) model.toy = true;
+      if (s.albumId && (overwrite || !userAlbumPicked)) model.albumId = s.albumId;
+      if (overwrite || !(model.platforms || []).length) model.platforms = s.platforms.slice();
+      var copy = generateCopy({ cut: model.cut, color: model.color, pattern: model.pattern, toy: model.toy }, s.kind, s.warmup, copySeed);
+      var title = s.title || copy.title;
+      if (overwrite || !model.title) model.title = title;
+      if (overwrite || !model.caption) model.caption = s.caption || copy.caption;
+      if (overwrite || !model.tags) model.tags = s.tags || copy.tags;
+      var notes = [];
+      if (s.warmup) notes.push(WARMUP_NOTE);
+      if (model.toy) notes.push(TOY_NOTE);
+      if (s.geminiNotes) notes.push(s.geminiNotes);
+      if (overwrite) model.notes = notes.join('\n');
+      else notes.forEach(function (nn) { if ((model.notes || '').indexOf(nn) < 0) model.notes = model.notes ? model.notes + '\n' + nn : nn; });
+      queue.forEach(function (q, i) {
+        if (q.autoTitle || overwrite) {
+          q.title = i === 0 ? model.title : generateCopy({ cut: model.cut, color: model.color, pattern: model.pattern, toy: model.toy }, q.kind === 'video' ? 'video' : 'photo', s.warmup, copySeed + i).title;
+          q.autoTitle = true;
+        }
+      });
+      if (linkMode && (overwrite || !linkTitle.value)) linkTitle.value = model.title;
+      syncRefs(refs, model);
+      renderQueue();
+    }
+
+    function detectedText(s) {
+      var parts = [cap1(s.color || 'color unknown'), s.pattern, s.cut];
+      if (s.kind === 'video') parts.push(fmtDur(s.duration) + ' clip'); else parts.push('photo');
+      if (s.toy) parts.push('with toy');
+      return (s.ai_used ? 'Analyzed with Gemini Vision: ' : 'Analyzed on-device: ') + parts.join(' · ');
+    }
+
+    function runAnalyze(overwrite) {
+      if (!queue.length) { toast('Choose a photo or video first.'); return Promise.resolve(); }
+      pill.hidden = false; pill.textContent = 'Analyzing on this device…';
+      analyzeBtn.disabled = true; freshBtn.disabled = true;
+      var q = queue[0];
+      return analyzeQueueItem(q).then(function (s) {
+        if (getGeminiKey()) {
+          pill.textContent = 'Analyzing with Gemini Vision…';
+          return geminiAnalyze(q.thumb || (q.kind === 'image' ? q.file : null), s).then(function (g) { return mergeGemini(s, g); });
+        }
+        return s;
+      }).then(function (s) {
+        lastSuggestion = s;
+        applySuggestion(s, overwrite);
+        pill.textContent = detectedText(s);
+      }).catch(function () {
+        pill.textContent = 'Could not analyze this file. Fill the fields manually.';
+      }).then(function () { analyzeBtn.disabled = false; freshBtn.disabled = false; });
+    }
+
+    function freshCopy() {
+      copySeed++;
+      var s = lastSuggestion || {};
+      var sel = { cut: model.cut, color: model.color, pattern: model.pattern, toy: model.toy };
+      var copy = generateCopy(sel, kindNow(), !!s.warmup, copySeed);
+      model.title = copy.title; model.caption = copy.caption; model.tags = copy.tags;
+      queue.forEach(function (q, i) { q.title = i === 0 ? copy.title : generateCopy(sel, q.kind === 'video' ? 'video' : 'photo', !!s.warmup, copySeed + i).title; q.autoTitle = true; });
+      if (linkMode) linkTitle.value = copy.title;
+      syncRefs(refs, model);
+      renderQueue();
+      pill.hidden = false;
+      pill.textContent = 'Fresh copy idea · ' + [cap1((model.color || 'bold').toLowerCase()), model.pattern, model.cut].join(' · ');
+    }
+    analyzeBtn.addEventListener('click', function () {
+      if (!queue.length) { if (linkMode) freshCopy(); else toast('Choose a photo or video first.'); return; }
+      copySeed++;
+      runAnalyze(true);
+    });
+    freshBtn.addEventListener('click', freshCopy);
 
     var linkUrl = textInput('', 'https://… link to the file', 'url');
     var linkTitle = textInput('', 'Teaser title');
@@ -402,12 +831,17 @@
       drop.hidden = linkMode; queueBox.hidden = linkMode; linkBox.hidden = !linkMode;
     });
 
-    var saveBtn = h('button', { class: 'v-btn primary', type: 'button', text: 'Save to Catalog' });
-    var body = [field('Add From', modeSeg), drop, queueBox, linkBox].concat(metaFields(model, { noTitle: false }), [
-      h('div', { class: 'v-note', text: 'Files stay in this browser only. Nothing is uploaded.' }),
-      h('div', { class: 'v-detail-actions', style: 'margin-top:12px' }, [saveBtn])
+    var fields = metaFields(model, { refs: refs, hideTitle: true });
+    refs.album.addEventListener('change', function () { userAlbumPicked = true; });
+    refs.title.addEventListener('input', function () {
+      if (queue.length) { queue[0].title = refs.title.value; queue[0].autoTitle = false; var inputs = queueBox.querySelectorAll('input'); if (inputs[0]) inputs[0].value = queue[0].title; }
+    });
+
+    var saveBtn = h('button', { class: 'v-btn primary', type: 'button', text: 'Save Item' });
+    var body = [field('Add From', modeSeg), drop, analyzeBar, queueBox, linkBox].concat(fields, [
+      h('div', { class: 'v-note', text: 'Files stay in this browser only. Nothing is uploaded unless you saved a Gemini key and run analysis.' }),
+      h('div', { class: 'v-savebar' }, [saveBtn])
     ]);
-    // The shared Title field is used for link-only and single defaults; per-file titles live in the queue.
     var ref = openSheet('Add Item', body, { wide: true });
 
     saveBtn.addEventListener('click', function () {
@@ -417,11 +851,13 @@
       if (linkMode) {
         var url = linkUrl.value.trim();
         if (!url) { toast('Add a link first.'); return; }
-        newItems.push(Object.assign({ id: uid(), kind: 'link', title: linkTitle.value.trim() || model.title.trim() || 'Linked item', link: url, sourceLink: base.sourceLink || url, blob: null, thumb: null, mime: '', size: 0, created: now, updated: now }, base, { sourceLink: base.sourceLink || url }));
+        newItems.push(Object.assign({ id: uid(), kind: 'link', title: linkTitle.value.trim() || model.title.trim() || 'Linked item', link: url, blob: null, thumb: null, mime: '', size: 0, created: now, updated: now }, base, { sourceLink: base.sourceLink || url }));
       } else {
         if (!queue.length) { toast('Choose at least one photo or video, or switch to Link Only.'); return; }
         queue.forEach(function (q, i) {
-          newItems.push(Object.assign({ id: uid(), kind: q.kind, title: (q.title || '').trim() || 'Untitled', blob: q.file, thumb: q.thumb, mime: q.file.type, size: q.file.size, fileName: q.file.name, created: now + i, updated: now + i }, base));
+          var t = (q.title || '').trim();
+          if (!t || t === baseName(q.file)) t = (model.title || '').trim() || t;
+          newItems.push(Object.assign({ id: uid(), kind: q.kind, title: t || 'Untitled', blob: q.file, thumb: q.thumb, mime: q.file.type, size: q.file.size, fileName: q.file.name, created: now + i, updated: now + i }, base));
         });
       }
       saveBtn.disabled = true;
@@ -639,6 +1075,23 @@
       verifyCurrent().then(function (ok) { if (!ok) { msg.textContent = 'Current PIN is wrong.'; return; } localStorage.removeItem(PIN_KEY); toast('PIN removed'); ref.close(); });
     } }) : null;
     nodes.push(h('div', { class: 'v-detail-actions' }, [savePin, removePin]));
+
+    nodes.push(h('div', { class: 'v-sep' }));
+    nodes.push(h('div', { class: 'v-label', text: 'Gemini AI Vision Key (Optional · Browser Only)' }));
+    nodes.push(h('p', { class: 'v-note', text: 'Optional: paste a Gemini API key to analyze exact cut, print, lighting, and face visibility with AI Vision directly from your browser.' }));
+    var savedKey = getGeminiKey();
+    nodes.push(h('p', { class: 'v-note', text: savedKey ? 'A key is saved in this browser. AI analysis sends a small preview image to Google Gemini when you analyze.' : 'No key saved. Analysis runs on this device only and nothing is sent anywhere.' }));
+    var keyInput = h('input', { type: 'password', autocomplete: 'off', placeholder: savedKey ? 'Key saved · paste a new key to replace it' : 'Paste Gemini API key' });
+    var keyMsg = h('div', { class: 'v-err' });
+    nodes.push(field('Gemini API Key', keyInput), keyMsg);
+    nodes.push(h('div', { class: 'v-detail-actions' }, [
+      h('button', { class: 'v-btn primary small', type: 'button', text: 'Save Key', onclick: function () {
+        var k = keyInput.value.trim();
+        if (!k) { keyMsg.textContent = 'Paste a key first.'; return; }
+        try { localStorage.setItem(GEMINI_KEY, k); toast('Gemini key saved in this browser'); ref.close(); } catch (e) { keyMsg.textContent = 'Could not save the key in this browser.'; }
+      } }),
+      savedKey ? h('button', { class: 'v-btn small danger', type: 'button', text: 'Clear Key', onclick: function () { localStorage.removeItem(GEMINI_KEY); toast('Gemini key cleared'); ref.close(); } }) : null
+    ]));
 
     nodes.push(h('div', { class: 'v-sep' }));
     nodes.push(h('div', { class: 'v-label', text: 'Backup' }));
