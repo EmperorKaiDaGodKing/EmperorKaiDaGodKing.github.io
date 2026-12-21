@@ -171,7 +171,7 @@
   var CROSS_PROMO = 'Warm-ups on RedGifs: kaithagodking | More at allmylinks.com/blkmalethonger8';
   var TOY_NOTE = 'Toy-only X posts → Gay Twitter or Femboy NSFW. Keep faceless for public posts.';
   var WARMUP_NOTE = '40–60s RedGifs warm-up ready';
-  var VISION_ENDPOINT = ''; // server-side Gemini Vision proxy URL; empty = not deployed
+  var VISION_ENDPOINT = 'https://kai-kings-google-ai-studio-git-455761433689.europe-west1.run.app/api/vault-vision'; // server-side Gemini Vision (Cloud Run, no key in the browser)
   var GEMINI_KEY = 'kaidagod_vault_gemini_key';
   var GEMINI_MODEL = 'gemini-2.5-flash';
 
@@ -352,6 +352,7 @@
   function analyzeQueueItem(q) {
     var isVideo = q.kind === 'video';
     var src = q.thumb || (isVideo ? null : q.file);
+    if (q.file && q.file.name) q._name = q.file.name;
     return Promise.all([analyzePixels(src), isVideo ? videoInfo(q.file) : Promise.resolve(null), detectFacesLocal(src)]).then(function (r) {
       var px = r[0] || { color: '', pattern: 'Solid' };
       var vi = r[1];
@@ -364,6 +365,7 @@
         cut: fh.cut || 'Thong',
         toy: fh.toy,
         ai: fh.ai,
+        fileName: q.file && q.file.name || '',
         face: r[2] === true ? 'visible' : (r[2] === false ? 'faceless' : null)
       };
       s.warmup = isVideo && s.duration >= 25 && s.duration <= 70;
@@ -507,7 +509,7 @@
       return fetch(VISION_ENDPOINT, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ image: b64, mime: thumbBlob.type || 'image/jpeg', kind: hint.kind, duration: hint.duration || 0, albums: state.albums.map(function (a) { return a.name; }), platforms: PLATFORMS }),
+        body: JSON.stringify({ imageBase64: b64, mimeType: thumbBlob.type || 'image/jpeg', mediaType: hint.kind || 'photo', durationSec: hint.duration || 0, fileName: hint.fileName || '' }),
         signal: ctrl ? ctrl.signal : undefined
       }).then(function (r) { clearTimeout(timer); return r.json().catch(function () { return null; }); });
     }).catch(function () { return null; });
@@ -520,7 +522,11 @@
     if (PATTERNS.indexOf(g.pattern) >= 0) s.pattern = g.pattern;
     if (typeof g.faceVisible === 'boolean') s.face = g.faceVisible ? 'visible' : 'faceless';
     if (typeof g.hasToy === 'boolean' && g.hasToy) s.toy = true;
-    if (typeof g.album === 'string') { var a = findAlbum(g.album); if (a) s.albumId = a; }
+    if (typeof g.album === 'string') {
+      // Only trust "AI vs Real" when the file name says it is AI art.
+      var aiName = /\b(ai|gemini|grok|anime)\b/i.test(String(s.fileName || '').replace(/[_\-\.]+/g, ' '));
+      if (!(g.album === 'AI vs Real' && !aiName && !s.ai)) { var a = findAlbum(g.album); if (a) s.albumId = a; }
+    }
     if (Array.isArray(g.platforms)) { var p = g.platforms.filter(function (x) { return PLATFORMS.indexOf(x) >= 0; }); if (p.length) s.platforms = p; }
     if (typeof g.title === 'string' && g.title.trim()) s.title = g.title.trim();
     if (typeof g.caption === 'string' && g.caption.trim()) s.caption = g.caption.trim().indexOf('allmylinks.com/blkmalethonger8') >= 0 ? g.caption.trim() : g.caption.trim() + '\n\n' + CROSS_PROMO;
