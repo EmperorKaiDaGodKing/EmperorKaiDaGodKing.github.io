@@ -10,7 +10,7 @@
   var CUTS = ['Thong', 'G-String', 'Side-Tie G-String', 'Cheeky Brief', 'Low-Rise Bikini Brief'];
   var PATTERNS = ['Solid', 'Print', 'Lace / Mesh', 'Satin / Metallic'];
   var STATUSES = ['Raw', 'Edited', 'Ready to Post', 'Posted'];
-  var PLATFORMS = ['RedGifs', 'X', 'xHamster', 'Pornhub', 'xVideos', 'Sheer', 'Fancentro', 'my.club', 'Patreon'];
+  var PLATFORMS = ['RedGifs', 'X', 'xHamster', 'Pornhub', 'xVideos', 'Sheer', 'Fancentro', 'my.club', 'Patreon', 'DeviantArt'];
 
   var state = {
     unlocked: false,
@@ -369,7 +369,7 @@
         face: r[2] === true ? 'visible' : (r[2] === false ? 'faceless' : null)
       };
       s.warmup = isVideo && s.duration >= 25 && s.duration <= 70;
-      s.platforms = s.warmup ? ['RedGifs', 'X', 'xHamster', 'Pornhub', 'xVideos'] : ['X', 'RedGifs', 'xHamster', 'Sheer'];
+      s.platforms = s.warmup ? ['RedGifs', 'X', 'xHamster', 'Pornhub', 'xVideos'] : ['X', 'RedGifs', 'xHamster', 'Sheer', 'Deviant Art];
       var album = null;
       if (s.toy) album = findAlbum('Toy Sets');
       else if (s.ai) album = findAlbum('AI vs Real');
