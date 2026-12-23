@@ -1460,30 +1460,30 @@
   /* ---------- Status & Insights tracker (private, localStorage only) ---------- */
   var ST_KEY = 'kaidagod_vault_status_v1';
   var ST_SYNC_DATE = '2026-12-23';
-  var ST_SYNC_VERSION = 2;
+  var ST_SYNC_VERSION = 3;
   var ST_STATUSES = ['Active', 'Drafts Ready', 'Needs Action', 'Flagged', 'Pending Verification', 'Paused'];
   var ST_OVERALL = ['Shooting', 'Editing', 'Staging Drafts', 'Posting', 'Monetizing', 'Break'];
   var ST_FILTERS = ['All', 'Active', 'Drafts Ready', 'Needs Action', 'Flagged', 'Paused'];
   var ST_DEFAULTS = [
-    { id: 'redgifs', platform: 'RedGifs', handle: 'kaithagodking', category: 'Featured', url: 'https://www.redgifs.com/users/kaithagodking', status: 'Needs Action', note: 'Certification click needed to upload the 6 Batch 1 teasers', followers: '410', views: '995108', synced: 'Synced Dec 23, 2026: 410 followers, 995,108 views from public profile' },
-    { id: 'x', platform: 'X', handle: '@KaiDaGodEmperor', category: 'Featured', url: 'https://x.com/KaiDaGodEmperor', followers: '74', synced: 'Synced Dec 23, 2026: 74 followers from X' },
+    { id: 'redgifs', platform: 'RedGifs', handle: 'kaithagodking', category: 'Featured', url: 'https://www.redgifs.com/users/kaithagodking', status: 'Needs Action', note: 'Certification click needed to upload the 6 Batch 1 teasers', followers: '410', views: '996109', synced: 'Synced Dec 23, 2026: 410 followers, 996,109 views from public profile' },
+    { id: 'x', platform: 'X', handle: '@KaiDaGodEmperor', category: 'Featured', url: 'https://x.com/KaiDaGodEmperor', followers: '75', synced: 'Synced Dec 23, 2026: 75 followers from X' },
     { id: 'allmylinks', platform: 'AllMyLinks', handle: 'blkmalethonger8', category: 'Featured', url: 'https://allmylinks.com/blkmalethonger8' },
     { id: 'gravatar', platform: 'Gravatar', handle: 'kaidagodsemperor', category: 'Featured', url: 'https://gravatar.com/kaidagodsemperor' },
-    { id: 'xhamster', platform: 'xHamster', handle: 'EmperorKaiDaGodKing', category: 'Video & Clips', url: 'https://xhamster.com/users/emperorkaidagodking', status: 'Active', note: 'Goal: 5+ min monetizable clips, avoid flags', followers: '370', views: '5753', synced: 'Synced Dec 23, 2026: 370 subscribers, 5,753 profile views from public profile' },
-    { id: 'pornhub', platform: 'Pornhub', handle: 'Kai Da Thonger (kai-da-thonger)', category: 'Video & Clips', url: 'https://www.pornhub.com/model/kai-da-thonger', status: 'Active', note: 'Goal: 5+ min monetizable clips, avoid flags', followers: '76', views: '9779', synced: 'Synced Dec 23, 2026: 76 subscribers, 9,779 video views (6,508 profile views) from public profile' },
+    { id: 'xhamster', platform: 'xHamster', handle: 'EmperorKaiDaGodKing', category: 'Video & Clips', url: 'https://xhamster.com/users/emperorkaidagodking', status: 'Active', note: 'Goal: 5+ min monetizable clips, avoid flags', followers: '370', views: '5765', synced: 'Synced Dec 23, 2026: 370 subscribers, 5,765 profile views from public profile' },
+    { id: 'pornhub', platform: 'Pornhub', handle: 'Kai Da Thonger (kai-da-thonger)', category: 'Video & Clips', url: 'https://www.pornhub.com/model/kai-da-thonger', status: 'Active', note: 'Goal: 5+ min monetizable clips, avoid flags', followers: '76', views: '9785', synced: 'Synced Dec 23, 2026: 76 subscribers, 9,785 video views (6,511 profile views) from public profile' },
     { id: 'xvideos', platform: 'xVideos', handle: 'Kaikingthonger (channel sekai_ichi)', category: 'Video & Clips', url: 'https://www.xvideos.com/channels/sekai_ichi', status: 'Active', note: 'Goal: 5+ min monetizable clips, avoid flags', followers: '33', views: '28944', synced: 'Synced Dec 23, 2026: 33 subscribers, 28,944 video views (13,211 profile hits) from public profile' },
     { id: 'faphouse', platform: 'FapHouse', handle: 'Blk Ebony N Thong Underwear', category: 'Video & Clips', url: 'https://faphouse.com/gay/models/blkebonynthongunderwear', status: 'Drafts Ready', note: '6 Batch 1 drafts ready; verification submitted by email' },
     { id: 'fikfap', platform: 'FikFap', handle: 'KaiKingThonger0521', category: 'Video & Clips', url: 'https://fikfap.com/user/KaiKingThonger0521' },
     { id: 'sheer', platform: 'Sheer', handle: 'kaikingthonger', category: 'Live & Fan Platforms', url: 'https://www.sheer.com/kaikingthonger' },
     { id: 'xhamsterlive', platform: 'xHamsterLive', handle: 'EmperorKaiDaGodKing', category: 'Live & Fan Platforms', url: 'https://xhamsterlive.com/EmperorKaiDaGodKing' },
-    { id: 'fancentro', platform: 'Fancentro', handle: 'Kai The Ebony Thonger (assofkaidathonger)', category: 'Live & Fan Platforms', url: 'https://fancentro.com/assofkaidathonger' },
+    { id: 'fancentro', platform: 'Fancentro', handle: 'Kai The Ebony Thonger (assofkaidathonger)', category: 'Live & Fan Platforms', url: 'https://fancentro.com/assofkaidathonger', followers: '18', synced: 'Synced Dec 23, 2026: 18 followers from public profile' },
     { id: 'myclub', platform: 'my.club', handle: 'KaiThongerCaliKing', category: 'Live & Fan Platforms', url: 'https://my.club/KaiThongerCaliKing' },
     { id: 'patreon', platform: 'Patreon', handle: 'Cali Thonger Studio (Kaikingdacalithonger)', category: 'Live & Fan Platforms', url: 'https://www.patreon.com/cw/Kaikingdacalithonger' },
     { id: 'tiktok', platform: 'TikTok', handle: '@sekai.ichi.empero', category: 'Socials & Microblogs', url: 'https://www.tiktok.com/@sekai.ichi.empero' },
     { id: 'snapchat', platform: 'Snapchat', handle: 'EbonyThongKing', category: 'Socials & Microblogs', url: 'https://www.snapchat.com/add/EbonyThongKing' },
     { id: 'telegram', platform: 'Telegram', handle: 'Kai Thong (GodsGiftWorldsCurse)', category: 'Socials & Microblogs', url: 'https://t.me/GodsGiftWorldsCurse' },
-    { id: 'telegramlounge', platform: 'Telegram Lounge', handle: 'My Male Thong Lounge (ebonymalethonger)', category: 'Socials & Microblogs', url: 'https://t.me/ebonymalethonger' },
-    { id: 'deviantart', platform: 'DeviantArt', handle: 'GodEmperorLuvThongs', category: 'Socials & Microblogs', url: 'https://www.deviantart.com/godemperorluvthongs' },
+    { id: 'telegramlounge', platform: 'Telegram Lounge', handle: 'My Male Thong Lounge (ebonymalethonger)', category: 'Socials & Microblogs', url: 'https://t.me/ebonymalethonger', followers: '4', synced: 'Synced Dec 23, 2026: 4 subscribers from public page' },
+    { id: 'deviantart', platform: 'DeviantArt', handle: 'GodEmperorLuvThongs', category: 'Socials & Microblogs', url: 'https://www.deviantart.com/godemperorluvthongs', followers: '151', synced: 'Synced Dec 23, 2026: 151 watchers from public profile' },
     { id: 'linkme', platform: 'Linkme', handle: '@emperorgodkai', category: 'Directories & Extras', url: 'https://link.me/emperorgodkai' },
     { id: 'fascinum', platform: 'Fascinum Media', handle: 'King Kai', category: 'Directories & Extras', url: 'https://www.fascinum.men/member/166/' },
     { id: 'thongforum', platform: 'Thong Forum', handle: 'RedGifs Uploads', category: 'Directories & Extras', url: 'https://shyblkthongluvr.aimoo.com/Category/RedGifs_Uploads-32265-1' }
@@ -1512,13 +1512,14 @@
     // Bring in any default profile added to the site later, unless Kai removed it
     var have = {}; data.profiles.forEach(function (p) { have[p.id] = true; });
     ST_DEFAULTS.forEach(function (d) { if (!have[d.id] && data.removedDefaults.indexOf(d.id) < 0) data.profiles.push(stFreshProfile(d)); });
-    // One-time fill of verified public stats, only into fields Kai has left blank
+    // Apply verified public stats from each daily sync (once per sync version)
     if ((data.syncVersion || 1) < ST_SYNC_VERSION) {
       var defs = {}; ST_DEFAULTS.forEach(function (d) { defs[d.id] = d; });
       data.profiles.forEach(function (p) {
         var d = defs[p.id]; if (!d || !d.synced) return;
         var filled = false;
-        ['followers', 'views', 'likes', 'shares'].forEach(function (k) { if (d[k] && !String(p[k] || '').trim()) { p[k] = d[k]; filled = true; } });
+        // Apply the latest verified public counts; Kai's status, notes, and last-posted stay untouched
+        ['followers', 'views', 'likes', 'shares'].forEach(function (k) { if (d[k] && String(p[k] || '').trim() !== String(d[k])) { p[k] = d[k]; filled = true; } });
         if (filled || !p.synced) { p.synced = d.synced; p.syncedAt = ST_SYNC_DATE; }
       });
       data.syncVersion = ST_SYNC_VERSION;
