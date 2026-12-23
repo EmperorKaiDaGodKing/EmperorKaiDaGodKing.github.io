@@ -1378,7 +1378,8 @@
     var scrollY = root.scrollTop;
     root.textContent = '';
     if (state.vaultTab === 'status') { renderStatusTab(root); root.scrollTop = scrollY; return; }
-    root.appendChild(vaultTopBar('catalog'));
+    if (state.vaultTab === 'wheel') { renderWheelTab(root); root.scrollTop = scrollY; return; }
+    root.appendChild(vaultRevealActiveTab(vaultTopBar('catalog')));
 
     var items = state.items;
     var stats = h('div', { class: 'v-stats' }, [
@@ -1442,10 +1443,18 @@
       h('div', { class: 'v-switch', role: 'tablist' }, [
         h('button', { type: 'button', role: 'tab', 'aria-selected': 'false', text: 'Public Hub', onclick: lock }),
         tab('catalog', 'Catalog & Archive'),
-        tab('status', 'Status & Insights')
+        tab('status', 'Status & Insights'),
+        tab('wheel', '365 Wheel')
       ]),
       h('button', { type: 'button', class: 'v-lockbtn', onclick: lock, text: 'Hide / Lock' })
     ]);
+  }
+  function vaultRevealActiveTab(bar) {
+    requestAnimationFrame(function () {
+      var sw = bar.querySelector('.v-switch'), on = sw && sw.querySelector('button.on');
+      if (sw && on && sw.scrollWidth > sw.clientWidth + 1) sw.scrollLeft = Math.max(0, on.offsetLeft + on.offsetWidth - sw.clientWidth + 6);
+    });
+    return bar;
   }
 
   /* ---------- Status & Insights tracker (private, localStorage only) ---------- */
@@ -1695,7 +1704,7 @@
   function renderStatusTab(root) {
     var data = stLoad();
     stRefs = {};
-    root.appendChild(vaultTopBar('status'));
+    root.appendChild(vaultRevealActiveTab(vaultTopBar('status')));
 
     // Overall status card
     var overallSel = h('select', { class: 'st-status st-overall-sel', 'aria-label': 'Current creator status' });
@@ -1751,6 +1760,404 @@
     ]));
     stRenderChips(data);
     stRenderList(data);
+  }
+
+
+  /* ---------- 365 Wheel tab (private) ---------- */
+  var W365_PAIRS = [{"id": "banana", "name": "White banana print thong, yellow waistband + ruffle trim", "cut": "thong", "fam": "White & cream", "hex": ["#F7F5EE", "#F4C430"], "rec": 5, "pattern": "banana print", "cat": "fruit/food print", "gray": false}, {"id": "cat", "name": "White cat print thong with red bow", "cut": "thong", "fam": "White & cream", "hex": ["#FFFFFF", "#D62828"], "rec": 5, "pattern": "cat print", "cat": "critter/novelty print", "gray": false}, {"id": "koala", "name": "White koala print thong, green lace trim", "cut": "thong", "fam": "White & cream", "hex": ["#FFFFFF", "#52B788"], "rec": 4, "pattern": "koala print", "cat": "critter/novelty print", "gray": false}, {"id": "daisy", "name": "White thong with pink floral (daisy) print, lace trim", "cut": "thong", "fam": "White & cream", "hex": ["#FFFFFF", "#F28DB2"], "rec": 4, "pattern": "floral print", "cat": "floral", "gray": false}, {"id": "doodle", "name": "Cream doodle print thong (small orange and teal doodles)", "cut": "thong", "fam": "White & cream", "hex": ["#F6F1E3", "#F4A261", "#2A9D8F"], "rec": 4, "pattern": "doodle print", "cat": "graphic print", "gray": false}, {"id": "white", "name": "White solid thong", "cut": "thong", "fam": "White & cream", "hex": ["#FFFFFF"], "rec": 3, "pattern": "solid", "cat": "solid", "gray": false}, {"id": "avocado", "name": "White avocado print thong, yellow trim", "cut": "thong", "fam": "White & cream", "hex": ["#FFFFFF", "#7BAE37", "#F4C430"], "rec": 3, "pattern": "avocado print", "cat": "fruit/food print", "gray": false}, {"id": "skull", "name": "White and black skull print thong", "cut": "thong", "fam": "White & cream", "hex": ["#FFFFFF", "#141414"], "rec": 3, "pattern": "skull print", "cat": "graphic print", "gray": false}, {"id": "rainbow", "name": "White rainbow print thong, pale pink waistband, lace trim", "cut": "thong", "fam": "White & cream", "hex": ["#FFFFFF", "#F8C8D4", "#FFB703"], "rec": 3, "pattern": "rainbow print", "cat": "graphic print", "gray": false}, {"id": "strawberry", "name": "White strawberry print thong", "cut": "thong", "fam": "White & cream", "hex": ["#FFFFFF", "#E63946"], "rec": 3, "pattern": "strawberry print", "cat": "fruit/food print", "gray": false}, {"id": "tropicalks", "name": "White/tan/green monstera & parrot print thong with black/yellow KARENSPACE waistband", "cut": "thong", "fam": "White & cream", "hex": ["#FFFFFF", "#B08968", "#52B788", "#141414"], "rec": 3, "pattern": "tropical parrot print (logo waistband)", "cat": "critter/novelty print", "gray": false}, {"id": "maroonwhiteprint", "name": "White & maroon abstract camo print thong", "cut": "thong", "fam": "White & cream", "hex": ["#FFFFFF", "#7F1D1D"], "rec": 3, "pattern": "abstract print", "cat": "geometric/camo print", "gray": false}, {"id": "satinlace", "name": "White satin thong with lace trim", "cut": "thong", "fam": "White & cream", "hex": ["#FAFAFA"], "rec": 2, "pattern": "solid + lace trim", "cat": "lace/sheer", "gray": false}, {"id": "whitecow", "name": "White & black bold cow-print thong", "cut": "thong", "fam": "White & cream", "hex": ["#FFFFFF", "#222222"], "rec": 2, "pattern": "cow print", "cat": "animal-skin print", "gray": false}, {"id": "whitebutterfly", "name": "White solid thong with small embroidered butterfly", "cut": "thong", "fam": "White & cream", "hex": ["#FFFFFF", "#9E9E9E"], "rec": 2, "pattern": "embroidered butterfly", "cat": "critter/novelty print", "gray": false}, {"id": "whitesnoopy", "name": "White Snoopy / Peanuts comic print thong", "cut": "thong", "fam": "White & cream", "hex": ["#FFFFFF", "#E63946", "#F4C430", "#2563EB"], "rec": 2, "pattern": "Snoopy comic print", "cat": "character/logo print", "gray": false}, {"id": "whitelips", "name": "White red-lips/kisses print thong", "cut": "thong", "fam": "White & cream", "hex": ["#FFFFFF", "#E63946"], "rec": 2, "pattern": "lips print", "cat": "graphic print", "gray": false}, {"id": "whitecatfaces", "name": "White cartoon cat-faces print thong with white lace trim", "cut": "thong", "fam": "White & cream", "hex": ["#FFFFFF", "#333333", "#F4A8C4"], "rec": 2, "pattern": "cat-faces print", "cat": "critter/novelty print", "gray": false}, {"id": "whitenosex", "name": "White 'NO SEX' ringer thong with red/navy striped waistband", "cut": "thong", "fam": "White & cream", "hex": ["#FFFFFF", "#D62828", "#141414"], "rec": 2, "pattern": "graphic text print", "cat": "text/word print", "gray": false}, {"id": "whitexmassanta", "name": "White Christmas Santa & green trees print g-string", "cut": "g-string", "fam": "White & cream", "hex": ["#FFFFFF", "#D62828", "#2D6A4F"], "rec": 2, "pattern": "Christmas Santa print", "cat": "holiday/seasonal print", "gray": false}, {"id": "whitexmassleigh", "name": "White Christmas sleigh & reindeer print g-string", "cut": "g-string", "fam": "White & cream", "hex": ["#FFFFFF", "#C1121F", "#40916C"], "rec": 2, "pattern": "Christmas sleigh print", "cat": "holiday/seasonal print", "gray": false}, {"id": "whitexmasornaments", "name": "White Christmas ornaments & wreaths print g-string", "cut": "g-string", "fam": "White & cream", "hex": ["#FFFFFF", "#2D6A4F", "#E63946"], "rec": 2, "pattern": "Christmas ornaments print", "cat": "holiday/seasonal print", "gray": false}, {"id": "whitexmasredtrees", "name": "White & red Christmas trees/snowflakes print g-string", "cut": "g-string", "fam": "White & cream", "hex": ["#FFFFFF", "#E63946"], "rec": 2, "pattern": "Christmas trees print", "cat": "holiday/seasonal print", "gray": false}, {"id": "foodwok", "name": "White 'WOK/food' green & orange Asian takeout print thong", "cut": "thong", "fam": "White & cream", "hex": ["#FFFFFF", "#52B788", "#FB8500"], "rec": 2, "pattern": "food/text print", "cat": "fruit/food print", "gray": false}, {"id": "giraffe", "name": "White giraffe print thong (yellow/green/teal)", "cut": "thong", "fam": "White & cream", "hex": ["#FFFFFF", "#E9B949", "#2A9D8F"], "rec": 1, "pattern": "giraffe print", "cat": "animal-skin print", "gray": false}, {"id": "lovescript", "name": "White thong with tiny red hearts and love script", "cut": "thong", "fam": "White & cream", "hex": ["#FFFFFF", "#E63946"], "rec": 1, "pattern": "hearts + text print", "cat": "text/word print", "gray": true}, {"id": "whitesheer", "name": "White sheer lace thong with small black bow", "cut": "thong", "fam": "White & cream", "hex": ["#FFFFFF"], "rec": 1, "pattern": "sheer lace", "cat": "lace/sheer", "gray": true}, {"id": "strawberrypinktrim", "name": "White strawberry print thong with solid pink waistband & trim", "cut": "thong", "fam": "White & cream", "hex": ["#FFFFFF", "#FF7EB6", "#E63946"], "rec": 1, "pattern": "strawberry print", "cat": "fruit/food print", "gray": false}, {"id": "whitedalmatian", "name": "White & black dalmatian-spot print thong", "cut": "thong", "fam": "White & cream", "hex": ["#FFFFFF", "#141414"], "rec": 1, "pattern": "dalmatian spots", "cat": "animal-skin print", "gray": false}, {"id": "whitewoxuan", "name": "White open-mesh thong with black WOXUAN waistband", "cut": "thong", "fam": "White & cream", "hex": ["#FFFFFF", "#141414"], "rec": 1, "pattern": "open mesh (logo waistband)", "cat": "lace/sheer", "gray": false}, {"id": "whiterose", "name": "White solid thong with small embroidered black rose", "cut": "thong", "fam": "White & cream", "hex": ["#FFFFFF", "#141414"], "rec": 1, "pattern": "embroidered rose", "cat": "floral", "gray": false}, {"id": "whitemesh", "name": "White open fishnet/mesh thong", "cut": "thong", "fam": "White & cream", "hex": ["#F8F8F8"], "rec": 1, "pattern": "fishnet mesh", "cat": "lace/sheer", "gray": false}, {"id": "whitetropical", "name": "White & olive tropical palm-leaf print thong", "cut": "thong", "fam": "White & cream", "hex": ["#FFFFFF", "#588157", "#A3B18A"], "rec": 1, "pattern": "tropical leaf print", "cat": "floral", "gray": false}, {"id": "whiteautumnfloral", "name": "White/cream orange & brown autumn floral print thong", "cut": "thong", "fam": "White & cream", "hex": ["#F6F1E3", "#D97706", "#78350F"], "rec": 1, "pattern": "floral print", "cat": "floral", "gray": false}, {"id": "whitebunny", "name": "White cartoon bunny-face print thong", "cut": "thong", "fam": "White & cream", "hex": ["#FFFFFF", "#FF8FAB"], "rec": 1, "pattern": "bunny print", "cat": "critter/novelty print", "gray": false}, {"id": "wednesdaywhite", "name": "White 'WEDNESDAY' pink text print thong", "cut": "thong", "fam": "White & cream", "hex": ["#FFFFFF", "#FF6FAE"], "rec": 1, "pattern": "text print", "cat": "text/word print", "gray": false}, {"id": "hellokitty", "name": "Hello Kitty cherry print thong", "cut": "thong", "fam": "White & cream", "hex": ["#FFFFFF", "#E63946"], "rec": 0, "pattern": "Hello Kitty cherry print", "cat": "character/logo print", "gray": true}, {"id": "papi", "name": "White Papi waistband thong", "cut": "thong", "fam": "White & cream", "hex": ["#FFFFFF"], "rec": 0, "pattern": "solid (logo waistband)", "cat": "solid", "gray": true}, {"id": "hanes", "name": "White Hanes thong", "cut": "thong", "fam": "White & cream", "hex": ["#FFFFFF"], "rec": 0, "pattern": "solid", "cat": "solid", "gray": true}, {"id": "pink", "name": "Bright pink solid thong", "cut": "thong", "fam": "Pink, peach & coral", "hex": ["#FF4FA3"], "rec": 6, "pattern": "solid", "cat": "solid", "gray": false}, {"id": "sunday", "name": "Pink SUNDAY text print thong", "cut": "thong", "fam": "Pink, peach & coral", "hex": ["#FF6FAE", "#FB8500"], "rec": 5, "pattern": "text print", "cat": "text/word print", "gray": false}, {"id": "magenta", "name": "Magenta floral lace thong", "cut": "thong", "fam": "Pink, peach & coral", "hex": ["#C2185B"], "rec": 4, "pattern": "floral lace", "cat": "floral", "gray": false}, {"id": "hotpinksidetie", "name": "Hot pink solid side-tie g-string", "cut": "side-tie g-string", "fam": "Pink, peach & coral", "hex": ["#FF1F8F"], "rec": 4, "pattern": "solid", "cat": "solid", "gray": false}, {"id": "pinkblacklace", "name": "Hot pink & black tie-dye print thong with black lace trim", "cut": "thong", "fam": "Pink, peach & coral", "hex": ["#FF4DA6", "#141414"], "rec": 4, "pattern": "tie-dye + black lace", "cat": "graphic print", "gray": false}, {"id": "peach", "name": "Peach solid thong", "cut": "thong", "fam": "Pink, peach & coral", "hex": ["#FFB38A"], "rec": 3, "pattern": "solid", "cat": "solid", "gray": false}, {"id": "pinkskull", "name": "Bright pink skull & crossbones 'Cool/Lucky!' print thong", "cut": "thong", "fam": "Pink, peach & coral", "hex": ["#FF4FA3", "#FFE047", "#FFFFFF"], "rec": 3, "pattern": "skull & lightning print", "cat": "graphic print", "gray": false}, {"id": "pinkleopard", "name": "Hot pink & black leopard print thong", "cut": "thong", "fam": "Pink, peach & coral", "hex": ["#FF2E93", "#141414"], "rec": 3, "pattern": "leopard print", "cat": "animal-skin print", "gray": false}, {"id": "pinkwoxuan", "name": "Light pink open-mesh thong with black WOXUAN waistband", "cut": "thong", "fam": "Pink, peach & coral", "hex": ["#F4A8C4", "#141414"], "rec": 3, "pattern": "open mesh (logo waistband)", "cat": "lace/sheer", "gray": false}, {"id": "pinkrose", "name": "Pale pink thong with small embroidered black rose", "cut": "thong", "fam": "Pink, peach & coral", "hex": ["#FBCFE8", "#141414"], "rec": 3, "pattern": "embroidered rose", "cat": "floral", "gray": false}, {"id": "pinkbutterfly", "name": "Pale pink thong with small embroidered butterfly", "cut": "thong", "fam": "Pink, peach & coral", "hex": ["#FBCFE8", "#D88CA8"], "rec": 3, "pattern": "embroidered butterfly", "cat": "critter/novelty print", "gray": false}, {"id": "pinkcat", "name": "Hot pink 'Cat Cat Cat' cartoon cat print thong with pink bow", "cut": "thong", "fam": "Pink, peach & coral", "hex": ["#FF2A85", "#141414"], "rec": 3, "pattern": "cat print", "cat": "critter/novelty print", "gray": false}, {"id": "fridaypink", "name": "Pale pink 'FRIDAY' text print thong", "cut": "thong", "fam": "Pink, peach & coral", "hex": ["#FAD4E6", "#8D99AE", "#F4A261"], "rec": 3, "pattern": "text print", "cat": "text/word print", "gray": false}, {"id": "pinkgraystripe", "name": "Coral-pink & gray horizontal striped thong", "cut": "thong", "fam": "Pink, peach & coral", "hex": ["#FF7B89", "#9E9E9E"], "rec": 3, "pattern": "stripes", "cat": "stripes", "gray": false}, {"id": "palepinklace", "name": "Pale pink thong with picot lace trim", "cut": "thong", "fam": "Pink, peach & coral", "hex": ["#F8C8D4"], "rec": 2, "pattern": "solid + lace trim", "cat": "solid", "gray": false}, {"id": "pinknosex", "name": "Pale pink 'NO SEX' ringer thong with maroon/white striped waistband", "cut": "thong", "fam": "Pink, peach & coral", "hex": ["#F8D7E8", "#D62828", "#141414"], "rec": 2, "pattern": "graphic text print", "cat": "text/word print", "gray": false}, {"id": "polka", "name": "Pale pink and white polka dot thong", "cut": "thong", "fam": "Pink, peach & coral", "hex": ["#F4C6D0", "#FFFFFF"], "rec": 1, "pattern": "polka dots", "cat": "dots", "gray": false}, {"id": "pinkwhitelace", "name": "Pink cheeky brief with wide white floral lace waistband & pink bow", "cut": "cheeky brief", "fam": "Pink, peach & coral", "hex": ["#E86D9C", "#FFFFFF"], "rec": 1, "pattern": "solid + floral lace waistband", "cat": "lace/sheer", "gray": false}, {"id": "pinkcherry", "name": "Pale pink cherry print thong with white picot lace trim", "cut": "thong", "fam": "Pink, peach & coral", "hex": ["#FFD1E3", "#E63946", "#FFFFFF"], "rec": 1, "pattern": "cherry print", "cat": "fruit/food print", "gray": false}, {"id": "pinkcartoon", "name": "Pastel pink cartoon/pony & rainbow print thong", "cut": "thong", "fam": "Pink, peach & coral", "hex": ["#FFC8DD", "#90E0EF", "#FFD166"], "rec": 1, "pattern": "cartoon print", "cat": "character/logo print", "gray": false}, {"id": "redwhitesport", "name": "Red-pink & white striped thong with black SPORT waistband", "cut": "thong", "fam": "Pink, peach & coral", "hex": ["#E6396F", "#FFFFFF", "#141414"], "rec": 1, "pattern": "stripes (logo waistband)", "cat": "stripes", "gray": false}, {"id": "peachsidetie", "name": "Pale peach/blush solid side-tie g-string", "cut": "side-tie g-string", "fam": "Pink, peach & coral", "hex": ["#F9B9B7"], "rec": 1, "pattern": "solid", "cat": "solid", "gray": false}, {"id": "coral", "name": "Coral pink thong", "cut": "thong", "fam": "Pink, peach & coral", "hex": ["#FF7F6E"], "rec": 0, "pattern": "solid", "cat": "solid", "gray": true}, {"id": "softpink", "name": "Soft pink thong (worn to work Nov 22)", "cut": "thong", "fam": "Pink, peach & coral", "hex": ["#F9C5D5"], "rec": 0, "pattern": "solid", "cat": "solid", "gray": true}, {"id": "bat", "name": "Black and pink bat print satin thong, black lace legs", "cut": "thong", "fam": "Black", "hex": ["#141414", "#F28DB2"], "rec": 5, "pattern": "bat print", "cat": "critter/novelty print", "gray": false}, {"id": "blacktigercomic", "name": "Black/orange/pink comic tiger & graffiti print thong", "cut": "thong", "fam": "Black", "hex": ["#141414", "#FB8500", "#FF4D8D"], "rec": 4, "pattern": "comic tiger print", "cat": "animal-skin print", "gray": false}, {"id": "blackflameum", "name": "Black & red/orange floral/flame 'UM' tag thong", "cut": "thong", "fam": "Black", "hex": ["#141414", "#E63946", "#FB8500"], "rec": 4, "pattern": "flame/floral print", "cat": "graphic print", "gray": false}, {"id": "blackcat", "name": "Black 'Cat Cat Cat' white cartoon cat print thong with pink bow", "cut": "thong", "fam": "Black", "hex": ["#141414", "#FFFFFF", "#FF6FAE"], "rec": 3, "pattern": "cat print", "cat": "critter/novelty print", "gray": false}, {"id": "blackbraveperson", "name": "Black thong with silver/white Brave Person logo waistband", "cut": "thong", "fam": "Black", "hex": ["#141414", "#D1D5DB"], "rec": 3, "pattern": "solid (logo waistband)", "cat": "solid", "gray": false}, {"id": "blackwebskulls", "name": "Black & neon-green spiderweb skulls print thong with black lace trim", "cut": "thong", "fam": "Black", "hex": ["#141414", "#70E000"], "rec": 3, "pattern": "spiderweb skull print", "cat": "graphic print", "gray": false}, {"id": "blackredlips", "name": "Black & red lips/kisses print thong", "cut": "thong", "fam": "Black", "hex": ["#141414", "#E63946"], "rec": 3, "pattern": "lips print", "cat": "graphic print", "gray": false}, {"id": "blackskullcool", "name": "Black multicolor skull & crossbones 'Cool/Lucky!' print thong", "cut": "thong", "fam": "Black", "hex": ["#141414", "#FFE047", "#E63946"], "rec": 3, "pattern": "skull & lightning print", "cat": "graphic print", "gray": false}, {"id": "blackpirate", "name": "Black pirate/chains/anchor print thong with gray trim", "cut": "thong", "fam": "Black", "hex": ["#141414", "#9CA3AF", "#E63946"], "rec": 3, "pattern": "pirate/chain print", "cat": "graphic print", "gray": false}, {"id": "blackbatman", "name": "Black Batman logo print thong with yellow trim", "cut": "thong", "fam": "Black", "hex": ["#141414", "#F4C430"], "rec": 3, "pattern": "Batman logo print", "cat": "character/logo print", "gray": false}, {"id": "bwstripe", "name": "Black and white striped thong", "cut": "thong", "fam": "Black", "hex": ["#141414", "#FFFFFF"], "rec": 2, "pattern": "stripes", "cat": "stripes", "gray": false}, {"id": "wolfeyeblue", "name": "Black & blue/white photorealistic wolf/owl-eye print thong", "cut": "thong", "fam": "Black", "hex": ["#141414", "#3B82F6", "#F4C430"], "rec": 2, "pattern": "animal-eye print", "cat": "critter/novelty print", "gray": false}, {"id": "blackgreenskull", "name": "Black thong with single neon-green skull graphic on front", "cut": "thong", "fam": "Black", "hex": ["#141414", "#80ED99"], "rec": 2, "pattern": "skull graphic", "cat": "graphic print", "gray": false}, {"id": "blackredrose", "name": "Black thong with red rose/cherry embroidery on front", "cut": "thong", "fam": "Black", "hex": ["#141414", "#E63946"], "rec": 2, "pattern": "embroidered floral", "cat": "floral", "gray": false}, {"id": "blacklace", "name": "Black floral lace thong", "cut": "thong", "fam": "Black", "hex": ["#1A1A1A"], "rec": 2, "pattern": "floral lace", "cat": "lace/sheer", "gray": false}, {"id": "blackcomic", "name": "Black comic/skeleton character print thong", "cut": "thong", "fam": "Black", "hex": ["#141414", "#F4A261", "#FFFFFF"], "rec": 2, "pattern": "comic print", "cat": "character/logo print", "gray": false}, {"id": "black", "name": "Black thong (unworn as of Oct 28)", "cut": "thong", "fam": "Black", "hex": ["#141414"], "rec": 1, "pattern": "solid", "cat": "solid", "gray": true}, {"id": "blackmesh", "name": "Black sheer mesh thong with small red tag", "cut": "thong", "fam": "Black", "hex": ["#141414", "#E63946"], "rec": 1, "pattern": "sheer mesh", "cat": "lace/sheer", "gray": false}, {"id": "blacksidetie", "name": "Black solid side-tie g-string", "cut": "side-tie g-string", "fam": "Black", "hex": ["#141414"], "rec": 1, "pattern": "solid", "cat": "solid", "gray": false}, {"id": "batman", "name": "Royal blue Batman logo print thong, yellow trim", "cut": "thong", "fam": "Blue & periwinkle", "hex": ["#1D4ED8", "#F4C430"], "rec": 8, "pattern": "Batman logo print", "cat": "character/logo print", "gray": false}, {"id": "periwinkle", "name": "Periwinkle side-tie g-string", "cut": "side-tie g-string", "fam": "Blue & periwinkle", "hex": ["#8E9CF0"], "rec": 4, "pattern": "solid", "cat": "solid", "gray": false}, {"id": "blueleopard", "name": "Blue patterned (star) waistband thong, leopard pouch", "cut": "thong", "fam": "Blue & periwinkle", "hex": ["#2563EB", "#C8A26B"], "rec": 4, "pattern": "leopard print pouch", "cat": "animal-skin print", "gray": false}, {"id": "navyshark", "name": "Dark navy shark & nautical anchor/chain print thong", "cut": "thong", "fam": "Blue & periwinkle", "hex": ["#1B263B", "#E9B949", "#E63946"], "rec": 3, "pattern": "nautical shark print", "cat": "critter/novelty print", "gray": false}, {"id": "royalbluesidetie", "name": "Royal blue solid side-tie g-string", "cut": "side-tie g-string", "fam": "Blue & periwinkle", "hex": ["#1D4ED8"], "rec": 3, "pattern": "solid", "cat": "solid", "gray": false}, {"id": "sky", "name": "Sky blue thong", "cut": "thong", "fam": "Blue & periwinkle", "hex": ["#7EC8F2"], "rec": 2, "pattern": "solid", "cat": "solid", "gray": true}, {"id": "bluestripe", "name": "Blue and white striped thong", "cut": "thong", "fam": "Blue & periwinkle", "hex": ["#3A86FF", "#FFFFFF"], "rec": 2, "pattern": "stripes", "cat": "stripes", "gray": true}, {"id": "tuesdayblue", "name": "Sky blue 'Sorry, it's only TUESDAY' text print thong", "cut": "thong", "fam": "Blue & periwinkle", "hex": ["#4CC9F0", "#1D4ED8"], "rec": 2, "pattern": "text print", "cat": "text/word print", "gray": false}, {"id": "navyum", "name": "Dark heather-navy 'UM' tag thong", "cut": "thong", "fam": "Blue & periwinkle", "hex": ["#2B3A67"], "rec": 2, "pattern": "solid (heather)", "cat": "solid", "gray": false}, {"id": "lightblueprint", "name": "Light blue nautical/skate graphic print thong", "cut": "thong", "fam": "Blue & periwinkle", "hex": ["#A2D2FF", "#1D3557", "#E63946"], "rec": 2, "pattern": "graphic print", "cat": "graphic print", "gray": false}, {"id": "bluecamoks", "name": "Blue/tan/gray camo print thong with black KARENSPACE waistband", "cut": "thong", "fam": "Blue & periwinkle", "hex": ["#3A86FF", "#B08968", "#141414"], "rec": 2, "pattern": "camo print (logo waistband)", "cat": "geometric/camo print", "gray": false}, {"id": "blueoceanwhite", "name": "Sky blue ocean-wave print g-string with white double-strap trim", "cut": "g-string", "fam": "Blue & periwinkle", "hex": ["#4EA8DE", "#FFFFFF"], "rec": 2, "pattern": "ocean print", "cat": "graphic print", "gray": false}, {"id": "spidermanblue", "name": "Blue & red Spider-Man comic print g-string with white double-strap trim", "cut": "g-string", "fam": "Blue & periwinkle", "hex": ["#1D4ED8", "#E63946", "#FFFFFF"], "rec": 2, "pattern": "Spider-Man comic print", "cat": "character/logo print", "gray": false}, {"id": "bluetropical", "name": "Light blue tropical hibiscus & palm print thong with white trim", "cut": "thong", "fam": "Blue & periwinkle", "hex": ["#72B5E8", "#2D6A4F", "#E76F51"], "rec": 2, "pattern": "tropical floral print", "cat": "floral", "gray": false}, {"id": "bluetiedyewhite", "name": "Light blue tie-dye thong with red/white/blue striped waistband", "cut": "thong", "fam": "Blue & periwinkle", "hex": ["#60A5FA", "#E63946", "#FFFFFF"], "rec": 2, "pattern": "tie-dye", "cat": "graphic print", "gray": false}, {"id": "bluetiedyeblacklace", "name": "Blue & white marble tie-dye thong with black scalloped lace trim", "cut": "thong", "fam": "Blue & periwinkle", "hex": ["#2563EB", "#FFFFFF", "#141414"], "rec": 1, "pattern": "tie-dye + black lace", "cat": "graphic print", "gray": false}, {"id": "royalblue", "name": "Royal blue thong (still unworn on camera)", "cut": "thong", "fam": "Blue & periwinkle", "hex": ["#1D4ED8"], "rec": 0, "pattern": "solid", "cat": "solid", "gray": true}, {"id": "minttulip", "name": "Mint tulip thong (pale mint with yellow dots), white picot trim", "cut": "thong", "fam": "Green, mint & teal", "hex": ["#BDEFD9", "#F4E04D"], "rec": 7, "pattern": "tulip / dot print", "cat": "floral", "gray": false}, {"id": "limestripe", "name": "Lime green and gray striped thong", "cut": "thong", "fam": "Green, mint & teal", "hex": ["#9EF01A", "#8D99AE"], "rec": 4, "pattern": "stripes", "cat": "stripes", "gray": false}, {"id": "eye", "name": "Bright green eye print thong, black lace trim", "cut": "thong", "fam": "Green, mint & teal", "hex": ["#2DC653", "#141414"], "rec": 4, "pattern": "eye print (crescent-moon cats)", "cat": "graphic print", "gray": false}, {"id": "sageabstractum", "name": "Sage/multicolor abstract floral 'UM' tag g-string", "cut": "g-string", "fam": "Green, mint & teal", "hex": ["#A3B18A", "#3A86FF", "#F4C430"], "rec": 4, "pattern": "abstract floral print", "cat": "floral", "gray": false}, {"id": "pastelhibiscus", "name": "Pastel mint/pink/yellow tropical hibiscus floral thong", "cut": "thong", "fam": "Green, mint & teal", "hex": ["#B7E4C7", "#FF6FAE", "#FFE066"], "rec": 4, "pattern": "tropical floral print", "cat": "floral", "gray": false}, {"id": "mintcactus", "name": "Pale mint/white cactus & sock polka print thong", "cut": "thong", "fam": "Green, mint & teal", "hex": ["#D8F3DC", "#40916C", "#D4A373"], "rec": 3, "pattern": "novelty print", "cat": "critter/novelty print", "gray": false}, {"id": "limesnakejm", "name": "Neon lime-green & black snakeskin print JOCKMAIL thong", "cut": "thong", "fam": "Green, mint & teal", "hex": ["#AACC00", "#141414"], "rec": 3, "pattern": "snakeskin print (logo)", "cat": "animal-skin print", "gray": false}, {"id": "saturdayteal", "name": "Turquoise/teal 'SATURDAY' pink/red text print thong", "cut": "thong", "fam": "Green, mint & teal", "hex": ["#2EC4B6", "#E63946"], "rec": 2, "pattern": "text print", "cat": "text/word print", "gray": false}, {"id": "mintxmas", "name": "Mint/aqua Christmas Santa & trees print thong", "cut": "thong", "fam": "Green, mint & teal", "hex": ["#95D5B2", "#D62828", "#FFFFFF"], "rec": 2, "pattern": "Christmas Santa print", "cat": "holiday/seasonal print", "gray": false}, {"id": "greenwhitestripe", "name": "Mint green & white horizontal striped thong", "cut": "thong", "fam": "Green, mint & teal", "hex": ["#74C69D", "#FFFFFF"], "rec": 2, "pattern": "stripes", "cat": "stripes", "gray": false}, {"id": "tealfloral", "name": "Bluish green floral thong, yellow flowers, white lace trim", "cut": "thong", "fam": "Green, mint & teal", "hex": ["#1A9E9E", "#F4C430"], "rec": 1, "pattern": "floral print", "cat": "floral", "gray": false}, {"id": "limeswirl", "name": "Lime green swirl print thong", "cut": "thong", "fam": "Green, mint & teal", "hex": ["#A3E635"], "rec": 1, "pattern": "swirl print", "cat": "graphic print", "gray": false}, {"id": "greenskulls", "name": "Black & neon-green skulls print thong with neon-green trim", "cut": "thong", "fam": "Green, mint & teal", "hex": ["#52B788", "#141414"], "rec": 1, "pattern": "skull print", "cat": "graphic print", "gray": false}, {"id": "limejackskull", "name": "Lime green & black Jack Skellington skull print thong with black lace trim", "cut": "thong", "fam": "Green, mint & teal", "hex": ["#B5E48C", "#141414", "#FFFFFF"], "rec": 1, "pattern": "Jack Skellington skull print", "cat": "character/logo print", "gray": false}, {"id": "greenxmas", "name": "Dark green Christmas Santa & holly print g-string", "cut": "g-string", "fam": "Green, mint & teal", "hex": ["#1B4332", "#D62828", "#FFFFFF"], "rec": 1, "pattern": "Christmas Santa print", "cat": "holiday/seasonal print", "gray": false}, {"id": "mint", "name": "Mint thong (favorite)", "cut": "thong", "fam": "Green, mint & teal", "hex": ["#98E2C6"], "rec": 0, "pattern": "solid", "cat": "solid", "gray": true}, {"id": "thursday", "name": "Red thong with yellow THURSDAY text print", "cut": "thong", "fam": "Red", "hex": ["#D62828", "#F4C430"], "rec": 5, "pattern": "text print", "cat": "text/word print", "gray": false}, {"id": "redharlequin", "name": "Red & charcoal/black harlequin diamond-plaid print thong", "cut": "thong", "fam": "Red", "hex": ["#C1121F", "#2B2D42", "#6C757D"], "rec": 4, "pattern": "harlequin diamond print", "cat": "geometric/camo print", "gray": false}, {"id": "redbatman", "name": "Red Batman logo print thong with yellow trim", "cut": "thong", "fam": "Red", "hex": ["#D62828", "#F4C430", "#141414"], "rec": 3, "pattern": "Batman logo print", "cat": "character/logo print", "gray": false}, {"id": "redsolid", "name": "Bright red solid thong", "cut": "thong", "fam": "Red", "hex": ["#E63946"], "rec": 3, "pattern": "solid", "cat": "solid", "gray": false}, {"id": "redxmas", "name": "Red 'my 1st Christmas' turquoise-trees print g-string", "cut": "g-string", "fam": "Red", "hex": ["#E63946", "#64DFDF", "#FFFFFF"], "rec": 3, "pattern": "Christmas trees print", "cat": "holiday/seasonal print", "gray": false}, {"id": "redstring", "name": "Red sheer mesh side-tie g-string", "cut": "side-tie g-string", "fam": "Red", "hex": ["#D62828"], "rec": 2, "pattern": "sheer mesh", "cat": "lace/sheer", "gray": true}, {"id": "redmeshsidetie", "name": "Red/coral open-knit fishnet mesh side-tie g-string", "cut": "side-tie g-string", "fam": "Red", "hex": ["#E63946"], "rec": 2, "pattern": "fishnet mesh", "cat": "lace/sheer", "gray": false}, {"id": "redblacktrim", "name": "Red solid thong with black contrast trim", "cut": "thong", "fam": "Red", "hex": ["#D62828", "#141414"], "rec": 2, "pattern": "solid (contrast trim)", "cat": "solid", "gray": false}, {"id": "redblacklace", "name": "Red/pink & black tie-dye floral print thong with black scalloped lace trim", "cut": "thong", "fam": "Red", "hex": ["#E63946", "#FF6FAE", "#141414"], "rec": 2, "pattern": "tie-dye floral + black lace", "cat": "floral", "gray": false}, {"id": "redlace", "name": "Red lace thong", "cut": "thong", "fam": "Red", "hex": ["#C1121F"], "rec": 0, "pattern": "lace", "cat": "lace/sheer", "gray": true}, {"id": "lovehearts", "name": "Red LOVE hearts thong", "cut": "thong", "fam": "Red", "hex": ["#D62828"], "rec": 0, "pattern": "hearts + text print", "cat": "text/word print", "gray": true}, {"id": "multiblocksks", "name": "Multicolor geometric blocks print thong with black/yellow KARENSPACE waistband", "cut": "thong", "fam": "Gray, tan & multicolor", "hex": ["#E63946", "#52B788", "#F4C430", "#141414"], "rec": 4, "pattern": "geometric blocks (logo waistband)", "cat": "geometric/camo print", "gray": false}, {"id": "pugsks", "name": "Multicolor pug-dogs print thong with white KarenSpace waistband", "cut": "thong", "fam": "Gray, tan & multicolor", "hex": ["#D97706", "#7B2CBF", "#FFFFFF"], "rec": 4, "pattern": "pug dogs print (logo waistband)", "cat": "critter/novelty print", "gray": false}, {"id": "abstractks", "name": "White/coral/teal abstract art print thong with black/yellow KARENSPACE waistband", "cut": "thong", "fam": "Gray, tan & multicolor", "hex": ["#FFFFFF", "#FB8500", "#2A9D8F", "#141414"], "rec": 3, "pattern": "abstract print (logo waistband)", "cat": "graphic print", "gray": false}, {"id": "aztectribal", "name": "Gray/tan/blue Aztec tribal geometric print thong", "cut": "thong", "fam": "Gray, tan & multicolor", "hex": ["#9CA3AF", "#D4A373", "#60A5FA"], "rec": 3, "pattern": "Aztec geometric print", "cat": "geometric/camo print", "gray": false}, {"id": "graycamoks", "name": "White/gray smoke-camo print thong with white KarenSpace waistband", "cut": "thong", "fam": "Gray, tan & multicolor", "hex": ["#9CA3AF", "#FFFFFF", "#374151"], "rec": 2, "pattern": "smoke camo (logo waistband)", "cat": "geometric/camo print", "gray": false}, {"id": "taupeyellowtrim", "name": "Taupe/beige solid thong with mustard-yellow trim", "cut": "thong", "fam": "Gray, tan & multicolor", "hex": ["#A89F91", "#E9B949"], "rec": 2, "pattern": "solid (contrast trim)", "cat": "solid", "gray": false}, {"id": "leopardks", "name": "Tan/brown leopard print thong with black/yellow KARENSPACE waistband", "cut": "thong", "fam": "Gray, tan & multicolor", "hex": ["#C69C6D", "#3B2F2F", "#F4C430"], "rec": 2, "pattern": "leopard print (logo waistband)", "cat": "animal-skin print", "gray": false}, {"id": "brownblueleopard", "name": "Blue star-patterned waistband thong with brown leopard pouch & tan side panels", "cut": "thong", "fam": "Gray, tan & multicolor", "hex": ["#B08968", "#2563EB", "#3B2F2F"], "rec": 2, "pattern": "leopard print pouch", "cat": "animal-skin print", "gray": false}, {"id": "graybatman", "name": "Heather gray Batman logo print thong with yellow trim", "cut": "thong", "fam": "Gray, tan & multicolor", "hex": ["#B8BDC6", "#F4C430", "#141414"], "rec": 1, "pattern": "Batman logo print", "cat": "character/logo print", "gray": false}, {"id": "tiger", "name": "Yellow tiger print satin thong, black scalloped lace", "cut": "thong", "fam": "Yellow", "hex": ["#F4C430", "#141414"], "rec": 7, "pattern": "tiger print", "cat": "animal-skin print", "gray": false}, {"id": "leopardg", "name": "Yellow leopard print g-string", "cut": "g-string", "fam": "Yellow", "hex": ["#E9C46A", "#6F4518"], "rec": 1, "pattern": "leopard print", "cat": "animal-skin print", "gray": false}, {"id": "watermelon", "name": "Yellow watermelon \"Hello Summer\" print thong, pink lace trim", "cut": "thong", "fam": "Yellow", "hex": ["#FFE066", "#FF6F91", "#52B788"], "rec": 1, "pattern": "watermelon print", "cat": "fruit/food print", "gray": false}, {"id": "yellowbatman", "name": "Bright yellow Batman logo print thong with black trim", "cut": "thong", "fam": "Yellow", "hex": ["#F4C430", "#141414"], "rec": 1, "pattern": "Batman logo print", "cat": "character/logo print", "gray": false}, {"id": "yellowmesh", "name": "Yellow mesh thong", "cut": "thong", "fam": "Yellow", "hex": ["#FFE14D"], "rec": 0, "pattern": "mesh", "cat": "lace/sheer", "gray": true}, {"id": "purple", "name": "Purple solid thong", "cut": "thong", "fam": "Purple", "hex": ["#7B2CBF"], "rec": 4, "pattern": "solid", "cat": "solid", "gray": false}, {"id": "purplesidetie", "name": "Shiny purple satin side-tie g-string, black inner lining", "cut": "side-tie g-string", "fam": "Purple", "hex": ["#7B52DF", "#141414"], "rec": 4, "pattern": "solid (satin)", "cat": "solid", "gray": false}, {"id": "purplelace", "name": "Purple lace thong", "cut": "thong", "fam": "Purple", "hex": ["#6A1B9A"], "rec": 3, "pattern": "lace", "cat": "lace/sheer", "gray": false}, {"id": "purpleleopard", "name": "Purple & black leopard print thong with lilac trim", "cut": "thong", "fam": "Purple", "hex": ["#7B2CBF", "#141414", "#E0AAFF"], "rec": 2, "pattern": "leopard print", "cat": "animal-skin print", "gray": false}];
+  var W365_KEY = 'kaidagod_wheel365_v1';
+  var W365_FAMS = [
+    { name: 'White & cream', short: 'White', hex: '#F6F1E3' },
+    { name: 'Pink, peach & coral', short: 'Pink', hex: '#FF6FAE' },
+    { name: 'Black', short: 'Black', hex: '#3a3a48' },
+    { name: 'Blue & periwinkle', short: 'Blue', hex: '#2563EB' },
+    { name: 'Green, mint & teal', short: 'Green', hex: '#3CCB7F' },
+    { name: 'Red', short: 'Red', hex: '#D62828' },
+    { name: 'Gray, tan & multicolor', short: 'Yellow/Neutral', hex: '#9CA3AF', extra: 'Yellow' },
+    { name: 'Yellow', short: null, hex: '#F4C430' },
+    { name: 'Purple', short: 'Purple', hex: '#7B2CBF' }
+  ];
+  var W365_FAMHEX = {}; W365_FAMS.forEach(function (f) { W365_FAMHEX[f.name] = f.hex; });
+  var W365_VIBES = [
+    { t: 'Solo {cut} tease', d: 'Slow, confident solo tease in the {pair}. Keep the {cut} centered and your face out of frame.' },
+    { t: 'Locs-down rear angle', d: 'Locs down your back, rear angle, the {cut} front and center. Chin-down or cropped framing.' },
+    { t: 'Mirror warm-up', d: 'Mirror warm-up in the {pair}: slow turns and hip shifts, 40–60 seconds, face hidden by the phone or crop.' },
+    { t: 'Toy session', d: 'Toy session in the {pair}. Steady camera, good light on the {cut}, face out of frame.' },
+    { t: 'Low-light moody clip', d: 'Low-light moody clip in the {pair}. Auto-enhance: cut grain, lift shadows, warm skin tones.' },
+    { t: 'Real vs AI fade', d: 'Real photo of you in the {pair} fading into its AI version. Keep the {cut} color true.' },
+    { t: 'RedGifs 45s teaser', d: 'RedGifs warm-up teaser, about 45 seconds, vertical 9:16 with blurred-background fill.' },
+    { t: 'Shower clip', d: 'Shower clip in the {pair}, echoing your best performer. Water on skin, the {cut} in frame.' },
+    { t: 'Look-back over the shoulder', d: 'Look back over your shoulder so the {cut} and rear fill the frame, locs loose, face turned away.' },
+    { t: 'Bed warm-up, slow zoom', d: 'Lying or kneeling on the bed in the {pair} with a slow cinematic zoom on the {cut}.' },
+    { t: 'Outfit-to-thong reveal', d: 'Start dressed, then reveal the {pair}. Smooth crossfade, vertical format.' },
+    { t: 'Close-up detail shot', d: 'Close-up detail of the {pair}: waistband, print and trim, then pull back to the full {cut}.' },
+    { t: 'Walk-away rear shot', d: 'Walk away from the camera in the {pair}, rear view, steady handheld or tripod.' },
+    { t: 'Golden-hour window light', d: 'Warm window light on the {pair}. Soft shadows, natural skin tones, the {cut} sharp.' },
+    { t: 'Thong collection flat-lay to try-on', d: 'Open on a flat-lay of the {pair}, then cut to you wearing it. Great for a collection post.' }
+  ];
+  var W365_SLOTS = (function () {
+    var s = [];
+    for (var i = 0; i < 365; i++) {
+      var pi = i % 144, v = Math.floor(i / 144);
+      s.push({ n: i + 1, p: pi, v: v });
+    }
+    return s;
+  })();
+  var w365 = { rot: 0, spinning: false, current: null, filter: 'all', q: '', highlight: null, anim: null };
+
+  function w365Pair(slot) { return W365_PAIRS[slot.p]; }
+  function w365Vibe(slot) {
+    var p = w365Pair(slot), v = W365_VIBES[slot.v];
+    function fill(x) { return x.replace(/\{cut\}/g, p.cut).replace(/\{pair\}/g, p.name); }
+    return { t: fill(v.t), d: fill(v.d) };
+  }
+  function w365Rand() {
+    var limit = Math.floor(4294967296 / 365) * 365, a = new Uint32Array(1);
+    do { crypto.getRandomValues(a); } while (a[0] >= limit);
+    return a[0] % 365;
+  }
+  function w365Load() {
+    try { var d = JSON.parse(localStorage.getItem(W365_KEY) || 'null'); if (d && Array.isArray(d.hist)) return d; } catch (e) {}
+    return { hist: [], total: 0 };
+  }
+  function w365Save(d) { try { localStorage.setItem(W365_KEY, JSON.stringify(d)); } catch (e) {} }
+  function w365SlotsForPair(pi) { return W365_SLOTS.filter(function (s) { return s.p === pi; }).map(function (s) { return s.n; }); }
+  function w365Swatch(p, cls) {
+    return h('span', { class: 'w-sw ' + (cls || ''), 'aria-hidden': 'true' }, p.hex.map(function (c) { return h('i', { style: 'background:' + c }); }));
+  }
+  function w365Time(ts) {
+    try { return new Date(ts).toLocaleString('en-US', { timeZone: 'America/Los_Angeles', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) + ' PT'; } catch (e) { return new Date(ts).toLocaleString(); }
+  }
+
+  function w365Draw(canvas) {
+    var size = canvas.clientWidth || 320;
+    var dpr = Math.min(window.devicePixelRatio || 1, 3);
+    canvas.width = Math.round(size * dpr); canvas.height = Math.round(size * dpr);
+    var ctx = canvas.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    var cx = size / 2, cy = size / 2, R = size / 2 - 6;
+    ctx.clearRect(0, 0, size, size);
+    var step = Math.PI * 2 / 365;
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(w365.rot);
+    for (var i = 0; i < 365; i++) {
+      var p = w365Pair(W365_SLOTS[i]);
+      var a0 = -Math.PI / 2 + i * step;
+      ctx.beginPath(); ctx.moveTo(0, 0); ctx.arc(0, 0, R, a0, a0 + step + 0.002); ctx.closePath();
+      var col = W365_FAMHEX[p.fam] || '#888';
+      ctx.fillStyle = col;
+      ctx.globalAlpha = (i % 2) ? 0.78 : 1;
+      ctx.fill();
+      ctx.globalAlpha = 1;
+    }
+    // slot number ring every 5
+    ctx.fillStyle = 'rgba(255,255,255,.85)';
+    ctx.font = '600 ' + Math.max(7, Math.round(size / 48)) + 'px Helvetica, Arial, sans-serif';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    for (var j = 0; j < 365; j += 5) {
+      var am = -Math.PI / 2 + (j + 0.5) * step;
+      ctx.save(); ctx.rotate(am + Math.PI / 2); ctx.fillText(String(j + 1), 0, -R + Math.max(10, size / 30)); ctx.restore();
+    }
+    ctx.restore();
+    // outer gold ring
+    ctx.beginPath(); ctx.arc(cx, cy, R + 2, 0, Math.PI * 2); ctx.lineWidth = 4; ctx.strokeStyle = '#d4af37'; ctx.stroke();
+    // hub
+    var hub = R * 0.2;
+    var g = ctx.createRadialGradient(cx - hub / 3, cy - hub / 3, 2, cx, cy, hub);
+    g.addColorStop(0, '#2a1d3d'); g.addColorStop(1, '#0b0a0d');
+    ctx.beginPath(); ctx.arc(cx, cy, hub, 0, Math.PI * 2); ctx.fillStyle = g; ctx.fill();
+    ctx.lineWidth = 3; ctx.strokeStyle = '#d4af37'; ctx.stroke();
+    ctx.fillStyle = '#f0d98c'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.font = '700 ' + Math.round(hub * 0.62) + 'px Georgia, serif';
+    ctx.fillText('365', cx, cy - hub * 0.12);
+    ctx.font = '600 ' + Math.round(hub * 0.24) + 'px Helvetica, Arial, sans-serif';
+    ctx.fillText('1 IN 365', cx, cy + hub * 0.42);
+    // highlight landed wedge
+    if (w365.current !== null && !w365.spinning) {
+      var k = w365.current;
+      ctx.save(); ctx.translate(cx, cy); ctx.rotate(w365.rot);
+      var b0 = -Math.PI / 2 + k * step;
+      ctx.beginPath(); ctx.moveTo(0, 0); ctx.arc(0, 0, R, b0, b0 + step); ctx.closePath();
+      ctx.lineWidth = 2; ctx.strokeStyle = '#fff6cf'; ctx.stroke();
+      ctx.restore();
+    }
+    // pointer at top
+    ctx.beginPath();
+    ctx.moveTo(cx - 13, 0); ctx.lineTo(cx + 13, 0); ctx.lineTo(cx, 26); ctx.closePath();
+    ctx.fillStyle = '#f0d98c'; ctx.fill(); ctx.lineWidth = 2; ctx.strokeStyle = '#8a6d1d'; ctx.stroke();
+  }
+  function w365TargetRot(k, from) {
+    var step = Math.PI * 2 / 365;
+    var center = (k + 0.5) * step;
+    var want = -center; // rotation that puts slot center under the top pointer
+    var cur = from % (Math.PI * 2);
+    var delta = (want - cur) % (Math.PI * 2);
+    if (delta < 0) delta += Math.PI * 2;
+    return from + delta + Math.PI * 2 * 6;
+  }
+
+  function renderWheelTab(root) {
+    root.appendChild(vaultRevealActiveTab(vaultTopBar('wheel')));
+    var data = w365Load();
+    if (w365.current === null && data.hist.length) w365.current = data.hist[0].slot - 1;
+
+    var canvas = h('canvas', { class: 'w-canvas', role: 'img', 'aria-label': 'Spin the wheel with 365 slots' });
+    var spinBtn = h('button', { type: 'button', class: 'w-spin', text: 'Spin the Wheel' });
+    var instantBtn = h('button', { type: 'button', class: 'v-btn small w-instant', text: 'Instant Pick' });
+    var resultBox = h('div', { class: 'w-result', 'aria-live': 'polite' });
+    var histBox = h('div', { class: 'w-hist' });
+
+    function renderResult() {
+      resultBox.textContent = '';
+      if (w365.current === null) {
+        resultBox.appendChild(h('div', { class: 'w-empty' }, [h('b', { text: 'Ready to spin' }), 'Tap Spin the Wheel. Every slot is one of 365 unique pair + vibe picks, each with an exact 1 in 365 chance.']));
+        return;
+      }
+      var slot = W365_SLOTS[w365.current], p = w365Pair(slot), vb = w365Vibe(slot);
+      var copyText = 'Slot #' + slot.n + ' / 365 · ' + p.name + ' (' + p.cut + ', ' + p.fam + ', ' + p.rec + ' records) · ' + vb.t + ': ' + vb.d;
+      resultBox.appendChild(h('div', { class: 'w-res-head' }, [
+        h('span', { class: 'w-slot', text: 'Slot #' + slot.n + ' / 365' }),
+        h('span', { class: 'w-odds', text: '1 in 365 · 0.274%' })
+      ]));
+      resultBox.appendChild(h('div', { class: 'w-pair' }, [
+        w365Swatch(p, 'big'),
+        h('div', { class: 'w-pair-txt' }, [
+          h('div', { class: 'w-pair-name', text: p.name }),
+          h('div', { class: 'w-pair-meta' }, [
+            h('span', { class: 'v-pill cut', text: p.cut }),
+            h('span', { class: 'v-pill' }, [h('i', { class: 'w-dot', style: 'background:' + (W365_FAMHEX[p.fam] || '#888') }), p.fam]),
+            h('span', { class: 'v-pill', text: p.rec + (p.rec === 1 ? ' record' : ' records') }),
+            h('span', { class: 'v-pill', text: p.cat })
+          ])
+        ])
+      ]));
+      resultBox.appendChild(h('div', { class: 'w-vibe' }, [
+        h('div', { class: 'w-lbl', text: 'Shoot / content vibe' }),
+        h('div', { class: 'w-vibe-t', text: vb.t }),
+        h('div', { class: 'w-vibe-d', text: vb.d })
+      ]));
+      resultBox.appendChild(h('div', { class: 'w-res-actions' }, [
+        h('button', { type: 'button', class: 'v-btn small primary', text: 'Copy Pick', onclick: function () {
+          var done = function () { toast('Pick copied'); };
+          if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(copyText).then(done, function () { fallbackCopy(copyText); done(); });
+          else { fallbackCopy(copyText); done(); }
+        } }),
+        h('button', { type: 'button', class: 'v-btn small', text: 'Show on Swatch Wall', onclick: function () {
+          w365.highlight = slot.p; w365.filter = 'all'; w365.q = ''; renderVault();
+          setTimeout(function () { var el = document.querySelector('.w-card.hl'); if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' }); }, 50);
+        } })
+      ]));
+    }
+    function fallbackCopy(t) {
+      var ta = h('textarea', {}); ta.value = t; document.body.appendChild(ta); ta.select();
+      try { document.execCommand('copy'); } catch (e) {}
+      ta.remove();
+    }
+    function renderHist() {
+      var d = w365Load();
+      histBox.textContent = '';
+      histBox.appendChild(h('div', { class: 'w-hist-head' }, [
+        h('h3', { text: 'Recent Spins' }),
+        h('span', { class: 'w-total', text: 'Total spins: ' + d.total }),
+        h('button', { type: 'button', class: 'v-btn small', text: 'Clear History', onclick: function () {
+          if (!d.hist.length) { toast('History is already empty'); return; }
+          if (!confirm('Clear your recent spins history on this browser?')) return;
+          w365Save({ hist: [], total: 0 }); renderHist(); toast('Spin history cleared');
+        } })
+      ]));
+      if (!d.hist.length) { histBox.appendChild(h('p', { class: 'w-muted', text: 'No spins yet. Your last 15 spins will show here.' })); return; }
+      var seen = {};
+      histBox.appendChild(h('ol', { class: 'w-hist-list' }, d.hist.slice(0, 15).map(function (e) {
+        var slot = W365_SLOTS[e.slot - 1], p = w365Pair(slot);
+        var rep = seen[e.slot]; seen[e.slot] = true;
+        return h('li', {}, [
+          w365Swatch(p, 'sm'),
+          h('span', { class: 'w-h-slot', text: '#' + e.slot }),
+          h('span', { class: 'w-h-name', text: p.name }),
+          h('span', { class: 'w-h-vibe', text: w365Vibe(slot).t }),
+          rep ? h('span', { class: 'w-h-rep', text: 'repeat' }) : null,
+          h('span', { class: 'w-h-time', text: w365Time(e.ts) })
+        ]);
+      })));
+    }
+    function finish(k) {
+      w365.spinning = false;
+      w365.current = k;
+      var d = w365Load();
+      d.hist.unshift({ slot: k + 1, ts: Date.now() });
+      d.hist = d.hist.slice(0, 60);
+      d.total = (d.total || 0) + 1;
+      w365Save(d);
+      spinBtn.disabled = false; instantBtn.disabled = false; spinBtn.textContent = 'Spin the Wheel';
+      w365Draw(canvas); renderResult(); renderHist();
+    }
+    function spin(instant) {
+      if (w365.spinning) return;
+      var k = w365Rand();
+      if (instant || (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches)) {
+        w365.rot = w365TargetRot(k, w365.rot) % (Math.PI * 2);
+        finish(k); return;
+      }
+      w365.spinning = true;
+      spinBtn.disabled = true; instantBtn.disabled = true; spinBtn.textContent = 'Spinning…';
+      resultBox.textContent = '';
+      resultBox.appendChild(h('div', { class: 'w-empty' }, [h('b', { text: 'Spinning…' }), 'Landing on one of 365 slots.']));
+      var from = w365.rot % (Math.PI * 2); w365.rot = from;
+      var to = w365TargetRot(k, from);
+      var t0 = performance.now(), dur = 4500;
+      function frame(now) {
+        var t = Math.min(1, (now - t0) / dur);
+        var e = 1 - Math.pow(1 - t, 3);
+        w365.rot = from + (to - from) * e;
+        w365Draw(canvas);
+        if (t < 1) w365.anim = requestAnimationFrame(frame);
+        else { w365.rot = to % (Math.PI * 2); finish(k); }
+      }
+      w365.anim = requestAnimationFrame(frame);
+    }
+    spinBtn.addEventListener('click', function () { spin(false); });
+    instantBtn.addEventListener('click', function () { spin(true); });
+
+    var legend = h('div', { class: 'w-legend' }, W365_FAMS.filter(function (f) { return f.name !== 'Gray, tan & multicolor'; }).map(function (f) {
+      return h('span', {}, [h('i', { style: 'background:' + f.hex }), f.name]);
+    }).concat([h('span', {}, [h('i', { style: 'background:#9CA3AF' }), 'Gray, tan & multicolor'])]));
+
+    var wheelCol = h('div', { class: 'w-wheel-col' }, [
+      h('div', { class: 'w-wheel-wrap' }, [canvas]),
+      h('div', { class: 'w-controls' }, [spinBtn, instantBtn]),
+      h('div', { class: 'w-odds-badge', text: '365 slots · every spin has an exact 1 in 365 chance (0.274%) of matching any given result' }),
+      legend
+    ]);
+
+    var main = h('main', { class: 'v-main w-main' }, [
+      h('div', { class: 'v-h1' }, [
+        h('div', {}, [h('h2', { text: '365 Wheel' }), h('div', { class: 'v-sub', text: 'Spin the Wheel · 144 pairs × 15 shoot vibes = 365 unique picks · private' })])
+      ]),
+      h('section', { class: 'w-stage' }, [wheelCol, h('div', { class: 'w-side' }, [resultBox, histBox])]),
+      w365Breakdown(),
+      w365Wall()
+    ]);
+    root.appendChild(main);
+    renderResult(); renderHist();
+    requestAnimationFrame(function () { w365Draw(canvas); });
+    if (!w365.resizeBound) {
+      w365.resizeBound = true;
+      window.addEventListener('resize', function () { var c = document.querySelector('.w-canvas'); if (c && state.vaultTab === 'wheel') w365Draw(c); });
+    }
+  }
+
+  function w365Bars(title, rows, max) {
+    return h('div', { class: 'w-bars' }, [h('div', { class: 'w-lbl', text: title })].concat(rows.map(function (r) {
+      return h('div', { class: 'w-bar-row' }, [
+        h('i', { class: 'w-bar-sw', style: 'background:' + r.hex }),
+        h('span', { class: 'w-bar-name', text: r.name }),
+        h('span', { class: 'w-bar-track' }, [h('i', { style: 'width:' + Math.max(4, Math.round(100 * r.n / max)) + '%;background:' + r.hex })]),
+        h('b', { text: String(r.n) })
+      ]);
+    })));
+  }
+  function w365Breakdown() {
+    var famCount = {}, catCount = {}, cutCount = {};
+    W365_PAIRS.forEach(function (p) { famCount[p.fam] = (famCount[p.fam] || 0) + 1; catCount[p.cat] = (catCount[p.cat] || 0) + 1; cutCount[p.cut] = (cutCount[p.cut] || 0) + 1; });
+    var famRows = Object.keys(famCount).map(function (f) { return { name: f, n: famCount[f], hex: W365_FAMHEX[f] }; }).sort(function (a, b) { return b.n - a.n; });
+    var CHEX = ['#E9B949', '#F28DB2', '#52B788', '#3A86FF', '#FB8500', '#C77DFF', '#2A9D8F', '#E63946', '#8D99AE', '#FFD166', '#F4A261', '#4CC9F0', '#80ED99'];
+    var catRows = Object.keys(catCount).map(function (c) { return { name: c, n: catCount[c] }; }).sort(function (a, b) { return b.n - a.n; }).map(function (r, i) { r.hex = CHEX[i % CHEX.length]; return r; });
+    var prints = W365_PAIRS.filter(function (p) { return p.cat !== 'solid' && p.cat !== 'lace/sheer'; }).length;
+    function fig(src, alt, cap) {
+      return h('figure', { class: 'w-fig' }, [
+        h('button', { type: 'button', class: 'w-fig-btn', 'aria-label': 'View ' + cap + ' full size', onclick: function () { w365Lightbox(src, alt); } }, [h('img', { src: src, alt: alt, loading: 'lazy' })]),
+        h('figcaption', { text: cap + ' · tap to view full size' })
+      ]);
+    }
+    return h('section', { class: 'w-section' }, [
+      h('h3', { class: 'w-h3', text: 'Collection Breakdown' }),
+      h('p', { class: 'w-muted', text: 'Your original charts, plus the live counts for all 144 pairs on the swatch wall.' }),
+      h('div', { class: 'w-figs' }, [
+        fig('assets/thong-color-print-chart.jpg', "Kai's Thong Collection color and print chart, 51 pairs found in records", 'Color & Print Chart (51 pairs found in records)'),
+        fig('assets/thong-144-swatch-wall.jpg', 'Every pair (144) swatch wall grouped by color family', 'Every Pair (144) Swatch Wall')
+      ]),
+      h('div', { class: 'w-break' }, [
+        w365Bars('Color family (pairs) · all 144', famRows, famRows[0].n),
+        h('div', {}, [
+          w365Bars('Pattern / print (pairs) · all 144', catRows, catRows[0].n),
+          h('div', { class: 'w-sumline', text: 'Prints ' + prints + '  |  Solids ' + (catCount.solid || 0) + '  |  Lace / mesh ' + (catCount['lace/sheer'] || 0) })
+        ])
+      ]),
+      h('div', { class: 'w-cutbox' }, [
+        h('div', { class: 'w-cut-t', text: 'Preferred Cut: Thong' }),
+        h('div', { text: ['thong', 'g-string', 'side-tie g-string', 'cheeky brief', 'low-rise bikini brief'].map(function (c) { return c + ' ' + (cutCount[c] || 0); }).join('  |  ') }),
+        h('div', { class: 'w-muted', text: 'Thong = ' + (100 * (cutCount.thong || 0) / 144).toFixed(1) + '% of the 144 pairs (' + (cutCount.thong || 0) + '/144).' })
+      ])
+    ]);
+  }
+  function w365Lightbox(src, alt) {
+    var ov = h('div', { class: 'w-lightbox', role: 'dialog', 'aria-modal': 'true', onclick: function () { ov.remove(); } }, [
+      h('img', { src: src, alt: alt }),
+      h('button', { type: 'button', class: 'w-lb-close', text: '✕ Close' })
+    ]);
+    document.body.appendChild(ov);
+  }
+  function w365Wall() {
+    var filters = [
+      { id: 'all', label: 'All 144' }, { id: 'White & cream', label: 'White' }, { id: 'Pink, peach & coral', label: 'Pink' },
+      { id: 'Black', label: 'Black' }, { id: 'Blue & periwinkle', label: 'Blue' }, { id: 'Green, mint & teal', label: 'Green' },
+      { id: 'Red', label: 'Red' }, { id: 'neutral', label: 'Yellow/Neutral' }, { id: 'Purple', label: 'Purple' }
+    ];
+    var chips = h('div', { class: 'w-chips' });
+    var search = h('input', { class: 'v-search w-search', type: 'search', placeholder: 'Search pair, print, color or cut…', value: w365.q, 'aria-label': 'Search pairs' });
+    var count = h('div', { class: 'v-count' });
+    var grid = h('div', { class: 'w-wall' });
+    function match(p) {
+      if (w365.filter === 'neutral') { if (p.fam !== 'Yellow' && p.fam !== 'Gray, tan & multicolor') return false; }
+      else if (w365.filter !== 'all' && p.fam !== w365.filter) return false;
+      if (!w365.q) return true;
+      var hay = (p.name + ' ' + p.cut + ' ' + p.fam + ' ' + p.pattern + ' ' + p.cat).toLowerCase();
+      return w365.q.split(/\s+/).every(function (t) { return hay.indexOf(t) >= 0; });
+    }
+    function drawChips() {
+      chips.textContent = '';
+      filters.forEach(function (f) {
+        chips.appendChild(h('button', { type: 'button', class: 'v-chip' + (w365.filter === f.id ? ' on' : ''), text: f.label, onclick: function () { w365.filter = f.id; drawChips(); drawGrid(); } }));
+      });
+    }
+    function drawGrid() {
+      grid.textContent = '';
+      var shown = [];
+      W365_PAIRS.forEach(function (p, i) { if (match(p)) shown.push(i); });
+      count.textContent = shown.length + ' of 144 pairs';
+      shown.forEach(function (i) {
+        var p = W365_PAIRS[i];
+        var detail = h('div', { class: 'w-card-detail', hidden: w365.highlight !== i });
+        if (w365.highlight === i) fillDetail(detail, i);
+        var card = h('button', { type: 'button', class: 'w-card' + (w365.highlight === i ? ' hl' : ''), 'aria-expanded': w365.highlight === i ? 'true' : 'false', onclick: function () {
+          w365.highlight = w365.highlight === i ? null : i;
+          drawGrid();
+        } }, [
+          h('span', { class: 'w-card-sw' }, [w365Swatch(p, 'card'), p.cut !== 'thong' ? h('span', { class: 'w-star', text: '*' }) : null, h('span', { class: 'w-rec', text: String(p.rec) })]),
+          h('span', { class: 'w-card-name' + (p.gray ? ' picks' : ''), text: p.name }),
+          p.cut !== 'thong' ? h('span', { class: 'w-card-cut', text: p.cut }) : null
+        ]);
+        grid.appendChild(h('div', { class: 'w-card-wrap' + (w365.highlight === i ? ' open' : '') }, [card, detail]));
+      });
+    }
+    function fillDetail(box, i) {
+      var p = W365_PAIRS[i];
+      box.hidden = false;
+      box.appendChild(h('div', { class: 'w-lbl', text: 'Wheel slots for this pair' }));
+      box.appendChild(h('ul', { class: 'w-slotlist' }, w365SlotsForPair(i).map(function (n) {
+        var s = W365_SLOTS[n - 1];
+        return h('li', {}, [h('b', { text: '#' + n }), ' ' + w365Vibe(s).t]);
+      })));
+      box.appendChild(h('div', { class: 'w-muted', text: p.fam + ' · ' + p.pattern }));
+    }
+    search.addEventListener('input', function () { w365.q = search.value.trim().toLowerCase(); drawGrid(); });
+    drawChips(); drawGrid();
+    return h('section', { class: 'w-section' }, [
+      h('h3', { class: 'w-h3', text: 'Every Pair (144) · Swatch Wall' }),
+      h('p', { class: 'w-muted', text: 'Grouped by color family, in the same order as your swatch wall. Star and gold label = non-thong cut. Badge = records. Tap a pair to see its wheel slots.' }),
+      chips, search, count, grid
+    ]);
   }
 
   /* ---------- entry points ---------- */
