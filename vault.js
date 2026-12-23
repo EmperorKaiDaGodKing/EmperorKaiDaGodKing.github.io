@@ -1450,17 +1450,19 @@
 
   /* ---------- Status & Insights tracker (private, localStorage only) ---------- */
   var ST_KEY = 'kaidagod_vault_status_v1';
+  var ST_SYNC_DATE = '2026-12-23';
+  var ST_SYNC_VERSION = 2;
   var ST_STATUSES = ['Active', 'Drafts Ready', 'Needs Action', 'Flagged', 'Pending Verification', 'Paused'];
   var ST_OVERALL = ['Shooting', 'Editing', 'Staging Drafts', 'Posting', 'Monetizing', 'Break'];
   var ST_FILTERS = ['All', 'Active', 'Drafts Ready', 'Needs Action', 'Flagged', 'Paused'];
   var ST_DEFAULTS = [
-    { id: 'redgifs', platform: 'RedGifs', handle: 'kaithagodking', category: 'Featured', url: 'https://www.redgifs.com/users/kaithagodking', status: 'Needs Action', note: 'Certification click needed to upload the 6 Batch 1 teasers' },
-    { id: 'x', platform: 'X', handle: '@KaiDaGodEmperor', category: 'Featured', url: 'https://x.com/KaiDaGodEmperor' },
+    { id: 'redgifs', platform: 'RedGifs', handle: 'kaithagodking', category: 'Featured', url: 'https://www.redgifs.com/users/kaithagodking', status: 'Needs Action', note: 'Certification click needed to upload the 6 Batch 1 teasers', followers: '410', views: '995108', synced: 'Synced Dec 23, 2026: 410 followers, 995,108 views from public profile' },
+    { id: 'x', platform: 'X', handle: '@KaiDaGodEmperor', category: 'Featured', url: 'https://x.com/KaiDaGodEmperor', followers: '74', synced: 'Synced Dec 23, 2026: 74 followers from X' },
     { id: 'allmylinks', platform: 'AllMyLinks', handle: 'blkmalethonger8', category: 'Featured', url: 'https://allmylinks.com/blkmalethonger8' },
     { id: 'gravatar', platform: 'Gravatar', handle: 'kaidagodsemperor', category: 'Featured', url: 'https://gravatar.com/kaidagodsemperor' },
-    { id: 'xhamster', platform: 'xHamster', handle: 'EmperorKaiDaGodKing', category: 'Video & Clips', url: 'https://xhamster.com/users/emperorkaidagodking', status: 'Active', note: 'Goal: 5+ min monetizable clips, avoid flags' },
-    { id: 'pornhub', platform: 'Pornhub', handle: 'Kai Da Thonger (kai-da-thonger)', category: 'Video & Clips', url: 'https://www.pornhub.com/model/kai-da-thonger', status: 'Active', note: 'Goal: 5+ min monetizable clips, avoid flags' },
-    { id: 'xvideos', platform: 'xVideos', handle: 'Kaikingthonger (channel sekai_ichi)', category: 'Video & Clips', url: 'https://www.xvideos.com/channels/sekai_ichi', status: 'Active', note: 'Goal: 5+ min monetizable clips, avoid flags' },
+    { id: 'xhamster', platform: 'xHamster', handle: 'EmperorKaiDaGodKing', category: 'Video & Clips', url: 'https://xhamster.com/users/emperorkaidagodking', status: 'Active', note: 'Goal: 5+ min monetizable clips, avoid flags', followers: '370', views: '5753', synced: 'Synced Dec 23, 2026: 370 subscribers, 5,753 profile views from public profile' },
+    { id: 'pornhub', platform: 'Pornhub', handle: 'Kai Da Thonger (kai-da-thonger)', category: 'Video & Clips', url: 'https://www.pornhub.com/model/kai-da-thonger', status: 'Active', note: 'Goal: 5+ min monetizable clips, avoid flags', followers: '76', views: '9779', synced: 'Synced Dec 23, 2026: 76 subscribers, 9,779 video views (6,508 profile views) from public profile' },
+    { id: 'xvideos', platform: 'xVideos', handle: 'Kaikingthonger (channel sekai_ichi)', category: 'Video & Clips', url: 'https://www.xvideos.com/channels/sekai_ichi', status: 'Active', note: 'Goal: 5+ min monetizable clips, avoid flags', followers: '33', views: '28944', synced: 'Synced Dec 23, 2026: 33 subscribers, 28,944 video views (13,211 profile hits) from public profile' },
     { id: 'faphouse', platform: 'FapHouse', handle: 'Blk Ebony N Thong Underwear', category: 'Video & Clips', url: 'https://faphouse.com/gay/models/blkebonynthongunderwear', status: 'Drafts Ready', note: '6 Batch 1 drafts ready; verification submitted by email' },
     { id: 'fikfap', platform: 'FikFap', handle: 'KaiKingThonger0521', category: 'Video & Clips', url: 'https://fikfap.com/user/KaiKingThonger0521' },
     { id: 'sheer', platform: 'Sheer', handle: 'kaikingthonger', category: 'Live & Fan Platforms', url: 'https://www.sheer.com/kaikingthonger' },
@@ -1481,10 +1483,10 @@
   var stRefs = null;
 
   function stFreshProfile(d) {
-    return { id: d.id, platform: d.platform, handle: d.handle || '', category: d.category || '', url: d.url || '', status: d.status || 'Active', followers: '', views: '', lastPosted: '', note: d.note || '', custom: !!d.custom };
+    return { id: d.id, platform: d.platform, handle: d.handle || '', category: d.category || '', url: d.url || '', status: d.status || 'Active', followers: d.followers || '', views: d.views || '', likes: d.likes || '', shares: d.shares || '', lastPosted: '', note: d.note || '', synced: d.synced || '', syncedAt: d.synced ? ST_SYNC_DATE : '', custom: !!d.custom };
   }
   function stFresh() {
-    return { version: 1, overall: { status: 'Staging Drafts', focus: '5+ min monetizable clips & zero platform flags', next: '', updated: null }, profiles: ST_DEFAULTS.map(stFreshProfile), removedDefaults: [] };
+    return { version: 1, syncVersion: ST_SYNC_VERSION, overall: { status: 'Staging Drafts', focus: '5+ min monetizable clips & zero platform flags', next: '', updated: null }, profiles: ST_DEFAULTS.map(stFreshProfile), removedDefaults: [] };
   }
   function stLoad() {
     var data = null;
@@ -1493,10 +1495,26 @@
     var base = stFresh();
     data.overall = Object.assign(base.overall, data.overall || {});
     data.removedDefaults = Array.isArray(data.removedDefaults) ? data.removedDefaults : [];
-    data.profiles = data.profiles.filter(function (p) { return p && p.id; }).map(function (p) { return Object.assign(stFreshProfile(p), p); });
+    data.profiles = data.profiles.filter(function (p) { return p && p.id; }).map(function (p) {
+      var m = Object.assign(stFreshProfile(p), p);
+      ['followers', 'views', 'likes', 'shares', 'lastPosted', 'note'].forEach(function (k) { if (m[k] === null || m[k] === undefined) m[k] = ''; });
+      return m;
+    });
     // Bring in any default profile added to the site later, unless Kai removed it
     var have = {}; data.profiles.forEach(function (p) { have[p.id] = true; });
     ST_DEFAULTS.forEach(function (d) { if (!have[d.id] && data.removedDefaults.indexOf(d.id) < 0) data.profiles.push(stFreshProfile(d)); });
+    // One-time fill of verified public stats, only into fields Kai has left blank
+    if ((data.syncVersion || 1) < ST_SYNC_VERSION) {
+      var defs = {}; ST_DEFAULTS.forEach(function (d) { defs[d.id] = d; });
+      data.profiles.forEach(function (p) {
+        var d = defs[p.id]; if (!d || !d.synced) return;
+        var filled = false;
+        ['followers', 'views', 'likes', 'shares'].forEach(function (k) { if (d[k] && !String(p[k] || '').trim()) { p[k] = d[k]; filled = true; } });
+        if (filled || !p.synced) { p.synced = d.synced; p.syncedAt = ST_SYNC_DATE; }
+      });
+      data.syncVersion = ST_SYNC_VERSION;
+      try { localStorage.setItem(ST_KEY, JSON.stringify(data)); } catch (e) {}
+    }
     return data;
   }
   function stSave(data, touch) {
@@ -1539,6 +1557,11 @@
   }
   function stCell(label, control, extraCls) { return h('label', { class: 'st-cell' + (extraCls ? ' ' + extraCls : '') }, [h('span', { class: 'st-lbl', text: label }), control]); }
 
+  function stEngage(likes, shares, views) {
+    var v = stNum(views); if (v === null || v <= 0) return '—';
+    if (stNum(likes) === null && stNum(shares) === null) return '—'; // nothing entered yet
+    return (((stNum(likes) || 0) + (stNum(shares) || 0)) / v * 100).toFixed(1) + '%';
+  }
   function stCounters(data) {
     var ps = data.profiles, sum = function (k) { var t = null; ps.forEach(function (p) { var n = stNum(p[k]); if (n !== null) t = (t || 0) + n; }); return t; };
     var cnt = function (s) { return ps.filter(function (p) { return p.status === s; }).length; };
@@ -1547,12 +1570,25 @@
       stat(cnt('Active'), 'Active'),
       stat(cnt('Drafts Ready'), 'Drafts Ready'),
       stat(cnt('Needs Action') + cnt('Flagged'), 'Needs Action / Flagged'),
-      stat(cnt('Paused'), 'Paused'),
-      stat(stFmtNum(sum('followers')), 'Followers'),
-      stat(stFmtNum(sum('views')), 'Views')
+      stat(cnt('Paused'), 'Paused')
     ];
   }
-  function stRefreshCounters(data) { if (stRefs && stRefs.stats) stRefs.stats.replaceChildren.apply(stRefs.stats, stCounters(data)); }
+  function stEngagementTotals(data) {
+    var ps = data.profiles, sum = function (k) { var t = null; ps.forEach(function (p) { var n = stNum(p[k]); if (n !== null) t = (t || 0) + n; }); return t; };
+    var L = sum('likes'), S = sum('shares'), V = sum('views');
+    var rate = (V !== null && V > 0 && (L !== null || S !== null)) ? (((L || 0) + (S || 0)) / V * 100).toFixed(1) + '%' : '—';
+    return [
+      stat(stFmtNum(sum('followers')), 'Total Followers'),
+      stat(stFmtNum(V), 'Total Views'),
+      stat(stFmtNum(L), 'Total Likes'),
+      stat(stFmtNum(S), 'Total Shares'),
+      stat(rate, 'Engagement Rate', true)
+    ];
+  }
+  function stRefreshCounters(data) {
+    if (stRefs && stRefs.stats) stRefs.stats.replaceChildren.apply(stRefs.stats, stCounters(data));
+    if (stRefs && stRefs.engage) stRefs.engage.replaceChildren.apply(stRefs.engage, stEngagementTotals(data));
+  }
 
   function stMatches(p) {
     if (stView.filter !== 'All' && p.status !== stView.filter) return false;
@@ -1567,7 +1603,8 @@
     var head = h('div', { class: 'st-id' }, [
       h('div', { class: 'st-plat' }, [h('b', { text: p.platform }), link]),
       h('div', { class: 'st-handle', text: p.handle || '—' }),
-      p.category ? h('div', { class: 'st-cat', text: p.category }) : null
+      p.category ? h('div', { class: 'st-cat', text: p.category }) : null,
+      p.synced ? h('div', { class: 'st-synced', title: p.synced, text: p.synced }) : null
     ]);
     var statusSel = stStatusSelect(p.status, function (v) {
       p.status = v; stSave(data); stRefreshCounters(data);
@@ -1579,15 +1616,24 @@
       data.profiles = data.profiles.filter(function (x) { return x.id !== p.id; });
       stSave(data); stRefreshCounters(data); stRenderList(data); stRenderChips(data); toast('Profile removed');
     } }));
+    var badge = h('span', { class: 'st-eng', title: 'Engagement = (likes + shares) / views' });
+    function paintBadge() { var e = stEngage(p.likes, p.shares, p.views); badge.textContent = 'Eng. ' + e; badge.classList.toggle('has', e !== '—'); }
+    function metric(key, label) {
+      return stCell(label, stInput(p[key], '—', 'text', function (v) { p[key] = v; stSave(data); stRefreshCounters(data); paintBadge(); }, label + ' for ' + p.platform), 'st-m');
+    }
+    var metrics = h('div', { class: 'st-metrics' }, [
+      h('div', { class: 'st-metrics-head' }, [h('span', { text: 'Stats' }), badge]),
+      metric('followers', 'Followers'), metric('views', 'Views'), metric('likes', 'Likes'), metric('shares', 'Shares')
+    ]);
+    paintBadge();
     var note = h('textarea', { class: 'st-in st-note', rows: '2', placeholder: 'Monetization, flags, insights…', 'aria-label': 'Monetization / Flags / Insights for ' + p.platform });
     note.value = p.note || '';
     note.addEventListener('input', function () { p.note = note.value; stSave(data); });
     return h('div', { class: 'st-card', 'data-id': p.id }, [
       head,
       stCell('Status', statusSel, 'st-c-status'),
-      stCell('Followers', stInput(p.followers, '—', 'text', function (v) { p.followers = v; stSave(data); stRefreshCounters(data); }, 'Followers for ' + p.platform)),
-      stCell('Views', stInput(p.views, '—', 'text', function (v) { p.views = v; stSave(data); stRefreshCounters(data); }, 'Views for ' + p.platform)),
-      stCell('Last Posted', stInput(p.lastPosted, '', 'date', function (v) { p.lastPosted = v; stSave(data); }, 'Last posted on ' + p.platform)),
+      metrics,
+      stCell('Last Posted', stInput(p.lastPosted, '', 'date', function (v) { p.lastPosted = v; stSave(data); }, 'Last posted on ' + p.platform), 'st-c-date'),
       stCell('Monetization / Flags / Insights', note, 'st-c-note'),
       actions
     ]);
@@ -1599,7 +1645,7 @@
     var nodes = [];
     if (!shown.length) nodes.push(h('div', { class: 'v-empty' }, [h('b', { text: 'No profiles match' }), 'Try another filter or clear the search.']));
     else {
-      nodes.push(h('div', { class: 'st-headrow', 'aria-hidden': 'true' }, ['Platform', 'Status', 'Followers', 'Views', 'Last Posted', 'Monetization / Flags / Insights', ''].map(function (t) { return h('span', { text: t }); })));
+      nodes.push(h('div', { class: 'st-headrow', 'aria-hidden': 'true' }, ['Platform', 'Status', 'Stats', 'Last Posted', 'Monetization / Flags / Insights', ''].map(function (t) { return h('span', { text: t }); })));
       shown.forEach(function (p) { nodes.push(stProfileCard(data, p)); });
     }
     stRefs.list.replaceChildren.apply(stRefs.list, nodes);
@@ -1667,6 +1713,7 @@
       ])
     ]);
     stRefs.stats = h('div', { class: 'v-stats st-stats' }, stCounters(data));
+    stRefs.engage = h('div', { class: 'v-stats st-engage', 'aria-label': 'Engagement totals' }, stEngagementTotals(data));
 
     // Toolbar
     var search = h('input', { class: 'v-search st-search', type: 'search', placeholder: 'Search platform, handle, notes…', value: stView.q, 'aria-label': 'Search profiles' });
@@ -1700,7 +1747,7 @@
       h('div', { class: 'v-h1' }, [
         h('div', {}, [h('h2', { text: 'Status & Insights' }), h('div', { class: 'v-sub', text: 'My status and every profile in one spot · Private' })])
       ]),
-      overall, stRefs.stats, tools, stRefs.chips, stRefs.count, stRefs.list, foot
+      overall, stRefs.stats, stRefs.engage, tools, stRefs.chips, stRefs.count, stRefs.list, foot
     ]));
     stRenderChips(data);
     stRenderList(data);
