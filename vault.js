@@ -18,7 +18,8 @@
     items: [],
     filters: { album: 'all', status: 'all', cut: 'all', face: 'all', toy: 'all', platform: 'all', q: '' },
     urls: new Map(),
-    root: null
+    root: null,
+    vaultTab: 'catalog'
   };
 
   /* ---------- tiny DOM helpers (text only, never innerHTML with user data) ---------- */
@@ -1376,13 +1377,8 @@
     var root = state.root;
     var scrollY = root.scrollTop;
     root.textContent = '';
-    root.appendChild(h('div', { class: 'v-top' }, [
-      h('div', { class: 'v-switch', role: 'tablist' }, [
-        h('button', { type: 'button', role: 'tab', text: 'Public Hub', onclick: lock }),
-        h('button', { type: 'button', role: 'tab', class: 'on', 'aria-selected': 'true', text: 'Catalog & Archive' })
-      ]),
-      h('button', { type: 'button', class: 'v-lockbtn', onclick: lock, text: 'Hide / Lock' })
-    ]));
+    if (state.vaultTab === 'status') { renderStatusTab(root); root.scrollTop = scrollY; return; }
+    root.appendChild(vaultTopBar('catalog'));
 
     var items = state.items;
     var stats = h('div', { class: 'v-stats' }, [
@@ -1437,6 +1433,278 @@
     root.scrollTop = scrollY;
   }
   function stat(n, label, gold) { return h('div', { class: 'v-stat' + (gold ? ' gold' : '') }, [h('b', { text: String(n) }), h('span', { text: label })]); }
+
+  function vaultTopBar(active) {
+    function tab(id, label) {
+      return h('button', { type: 'button', role: 'tab', class: active === id ? 'on' : null, 'aria-selected': active === id ? 'true' : 'false', text: label, onclick: function () { if (state.vaultTab !== id) { state.vaultTab = id; renderVault(); } } });
+    }
+    return h('div', { class: 'v-top' }, [
+      h('div', { class: 'v-switch', role: 'tablist' }, [
+        h('button', { type: 'button', role: 'tab', 'aria-selected': 'false', text: 'Public Hub', onclick: lock }),
+        tab('catalog', 'Catalog & Archive'),
+        tab('status', 'Status & Insights')
+      ]),
+      h('button', { type: 'button', class: 'v-lockbtn', onclick: lock, text: 'Hide / Lock' })
+    ]);
+  }
+
+  /* ---------- Status & Insights tracker (private, localStorage only) ---------- */
+  var ST_KEY = 'kaidagod_vault_status_v1';
+  var ST_STATUSES = ['Active', 'Drafts Ready', 'Needs Action', 'Flagged', 'Pending Verification', 'Paused'];
+  var ST_OVERALL = ['Shooting', 'Editing', 'Staging Drafts', 'Posting', 'Monetizing', 'Break'];
+  var ST_FILTERS = ['All', 'Active', 'Drafts Ready', 'Needs Action', 'Flagged', 'Paused'];
+  var ST_DEFAULTS = [
+    { id: 'redgifs', platform: 'RedGifs', handle: 'kaithagodking', category: 'Featured', url: 'https://www.redgifs.com/users/kaithagodking', status: 'Needs Action', note: 'Certification click needed to upload the 6 Batch 1 teasers' },
+    { id: 'x', platform: 'X', handle: '@KaiDaGodEmperor', category: 'Featured', url: 'https://x.com/KaiDaGodEmperor' },
+    { id: 'allmylinks', platform: 'AllMyLinks', handle: 'blkmalethonger8', category: 'Featured', url: 'https://allmylinks.com/blkmalethonger8' },
+    { id: 'gravatar', platform: 'Gravatar', handle: 'kaidagodsemperor', category: 'Featured', url: 'https://gravatar.com/kaidagodsemperor' },
+    { id: 'xhamster', platform: 'xHamster', handle: 'EmperorKaiDaGodKing', category: 'Video & Clips', url: 'https://xhamster.com/users/emperorkaidagodking', status: 'Active', note: 'Goal: 5+ min monetizable clips, avoid flags' },
+    { id: 'pornhub', platform: 'Pornhub', handle: 'Kai Da Thonger (kai-da-thonger)', category: 'Video & Clips', url: 'https://www.pornhub.com/model/kai-da-thonger', status: 'Active', note: 'Goal: 5+ min monetizable clips, avoid flags' },
+    { id: 'xvideos', platform: 'xVideos', handle: 'Kaikingthonger (channel sekai_ichi)', category: 'Video & Clips', url: 'https://www.xvideos.com/channels/sekai_ichi', status: 'Active', note: 'Goal: 5+ min monetizable clips, avoid flags' },
+    { id: 'faphouse', platform: 'FapHouse', handle: 'Blk Ebony N Thong Underwear', category: 'Video & Clips', url: 'https://faphouse.com/gay/models/blkebonynthongunderwear', status: 'Drafts Ready', note: '6 Batch 1 drafts ready; verification submitted by email' },
+    { id: 'fikfap', platform: 'FikFap', handle: 'KaiKingThonger0521', category: 'Video & Clips', url: 'https://fikfap.com/user/KaiKingThonger0521' },
+    { id: 'sheer', platform: 'Sheer', handle: 'kaikingthonger', category: 'Live & Fan Platforms', url: 'https://www.sheer.com/kaikingthonger' },
+    { id: 'xhamsterlive', platform: 'xHamsterLive', handle: 'EmperorKaiDaGodKing', category: 'Live & Fan Platforms', url: 'https://xhamsterlive.com/EmperorKaiDaGodKing' },
+    { id: 'fancentro', platform: 'Fancentro', handle: 'Kai The Ebony Thonger (assofkaidathonger)', category: 'Live & Fan Platforms', url: 'https://fancentro.com/assofkaidathonger' },
+    { id: 'myclub', platform: 'my.club', handle: 'KaiThongerCaliKing', category: 'Live & Fan Platforms', url: 'https://my.club/KaiThongerCaliKing' },
+    { id: 'patreon', platform: 'Patreon', handle: 'Cali Thonger Studio (Kaikingdacalithonger)', category: 'Live & Fan Platforms', url: 'https://www.patreon.com/cw/Kaikingdacalithonger' },
+    { id: 'tiktok', platform: 'TikTok', handle: '@sekai.ichi.empero', category: 'Socials & Microblogs', url: 'https://www.tiktok.com/@sekai.ichi.empero' },
+    { id: 'snapchat', platform: 'Snapchat', handle: 'EbonyThongKing', category: 'Socials & Microblogs', url: 'https://www.snapchat.com/add/EbonyThongKing' },
+    { id: 'telegram', platform: 'Telegram', handle: 'Kai Thong (GodsGiftWorldsCurse)', category: 'Socials & Microblogs', url: 'https://t.me/GodsGiftWorldsCurse' },
+    { id: 'telegramlounge', platform: 'Telegram Lounge', handle: 'My Male Thong Lounge (ebonymalethonger)', category: 'Socials & Microblogs', url: 'https://t.me/ebonymalethonger' },
+    { id: 'deviantart', platform: 'DeviantArt', handle: 'GodEmperorLuvThongs', category: 'Socials & Microblogs', url: 'https://www.deviantart.com/godemperorluvthongs' },
+    { id: 'linkme', platform: 'Linkme', handle: '@emperorgodkai', category: 'Directories & Extras', url: 'https://link.me/emperorgodkai' },
+    { id: 'fascinum', platform: 'Fascinum Media', handle: 'King Kai', category: 'Directories & Extras', url: 'https://www.fascinum.men/member/166/' },
+    { id: 'thongforum', platform: 'Thong Forum', handle: 'RedGifs Uploads', category: 'Directories & Extras', url: 'https://shyblkthongluvr.aimoo.com/Category/RedGifs_Uploads-32265-1' }
+  ];
+  var stView = { filter: 'All', q: '' };
+  var stRefs = null;
+
+  function stFreshProfile(d) {
+    return { id: d.id, platform: d.platform, handle: d.handle || '', category: d.category || '', url: d.url || '', status: d.status || 'Active', followers: '', views: '', lastPosted: '', note: d.note || '', custom: !!d.custom };
+  }
+  function stFresh() {
+    return { version: 1, overall: { status: 'Staging Drafts', focus: '5+ min monetizable clips & zero platform flags', next: '', updated: null }, profiles: ST_DEFAULTS.map(stFreshProfile), removedDefaults: [] };
+  }
+  function stLoad() {
+    var data = null;
+    try { data = JSON.parse(localStorage.getItem(ST_KEY) || 'null'); } catch (e) { data = null; }
+    if (!data || !Array.isArray(data.profiles)) return stFresh();
+    var base = stFresh();
+    data.overall = Object.assign(base.overall, data.overall || {});
+    data.removedDefaults = Array.isArray(data.removedDefaults) ? data.removedDefaults : [];
+    data.profiles = data.profiles.filter(function (p) { return p && p.id; }).map(function (p) { return Object.assign(stFreshProfile(p), p); });
+    // Bring in any default profile added to the site later, unless Kai removed it
+    var have = {}; data.profiles.forEach(function (p) { have[p.id] = true; });
+    ST_DEFAULTS.forEach(function (d) { if (!have[d.id] && data.removedDefaults.indexOf(d.id) < 0) data.profiles.push(stFreshProfile(d)); });
+    return data;
+  }
+  function stSave(data, touch) {
+    if (touch !== false) data.overall.updated = Date.now();
+    try { localStorage.setItem(ST_KEY, JSON.stringify(data)); } catch (e) { toast('Could not save in this browser'); }
+    if (stRefs && stRefs.updated) stRefs.updated.textContent = stFmtUpdated(data.overall.updated);
+  }
+  function stFmtUpdated(ts) {
+    if (!ts) return 'Not edited yet';
+    try { return 'Last updated ' + new Date(ts).toLocaleString([], { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' }); } catch (e) { return 'Last updated ' + new Date(ts).toString(); }
+  }
+  function stNum(v) {
+    var s = String(v == null ? '' : v).trim().toLowerCase().replace(/,/g, '');
+    if (!s) return null;
+    var m = s.match(/^(\d*\.?\d+)\s*([km])?$/);
+    if (!m) return null;
+    var n = parseFloat(m[1]);
+    if (m[2] === 'k') n *= 1e3; else if (m[2] === 'm') n *= 1e6;
+    return isFinite(n) ? n : null;
+  }
+  function stFmtNum(n) { return n === null ? '—' : Math.round(n).toLocaleString(); }
+  function stSlug(s) { return String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'x'; }
+  function stSafeUrl(u) { u = String(u || '').trim(); if (!u) return ''; if (!/^https?:\/\//i.test(u)) u = 'https://' + u; return /^https?:\/\/[^\s]+$/i.test(u) ? u : ''; }
+
+  function stStatusSelect(value, onChange, cls) {
+    var s = h('select', { class: 'st-status ' + (cls || ''), 'aria-label': 'Status' });
+    ST_STATUSES.forEach(function (o) { var op = h('option', { value: o, text: o }); if (o === value) op.selected = true; s.appendChild(op); });
+    function paint() { ST_STATUSES.forEach(function (o) { s.classList.remove('st-' + stSlug(o)); }); s.classList.add('st-' + stSlug(s.value)); }
+    paint();
+    s.addEventListener('change', function () { paint(); onChange(s.value); });
+    return s;
+  }
+  function stInput(value, placeholder, type, onInput, label) {
+    var i = h('input', { type: type || 'text', class: 'st-in', placeholder: placeholder || '', 'aria-label': label || placeholder || '' });
+    i.value = value || '';
+    if (type !== 'date') i.setAttribute('inputmode', type === 'url' ? 'url' : 'text');
+    i.addEventListener('input', function () { onInput(i.value); });
+    i.addEventListener('change', function () { onInput(i.value); });
+    return i;
+  }
+  function stCell(label, control, extraCls) { return h('label', { class: 'st-cell' + (extraCls ? ' ' + extraCls : '') }, [h('span', { class: 'st-lbl', text: label }), control]); }
+
+  function stCounters(data) {
+    var ps = data.profiles, sum = function (k) { var t = null; ps.forEach(function (p) { var n = stNum(p[k]); if (n !== null) t = (t || 0) + n; }); return t; };
+    var cnt = function (s) { return ps.filter(function (p) { return p.status === s; }).length; };
+    return [
+      stat(ps.length, 'Total Profiles', true),
+      stat(cnt('Active'), 'Active'),
+      stat(cnt('Drafts Ready'), 'Drafts Ready'),
+      stat(cnt('Needs Action') + cnt('Flagged'), 'Needs Action / Flagged'),
+      stat(cnt('Paused'), 'Paused'),
+      stat(stFmtNum(sum('followers')), 'Followers'),
+      stat(stFmtNum(sum('views')), 'Views')
+    ];
+  }
+  function stRefreshCounters(data) { if (stRefs && stRefs.stats) stRefs.stats.replaceChildren.apply(stRefs.stats, stCounters(data)); }
+
+  function stMatches(p) {
+    if (stView.filter !== 'All' && p.status !== stView.filter) return false;
+    var q = stView.q.trim().toLowerCase();
+    if (!q) return true;
+    return [p.platform, p.handle, p.category, p.note, p.status, p.url].join(' ').toLowerCase().indexOf(q) >= 0;
+  }
+
+  function stProfileCard(data, p) {
+    var url = stSafeUrl(p.url);
+    var link = url ? h('a', { class: 'st-link', href: url, target: '_blank', rel: 'noopener', 'aria-label': 'Open ' + p.platform, title: 'Open ' + p.platform }, ['↗']) : null;
+    var head = h('div', { class: 'st-id' }, [
+      h('div', { class: 'st-plat' }, [h('b', { text: p.platform }), link]),
+      h('div', { class: 'st-handle', text: p.handle || '—' }),
+      p.category ? h('div', { class: 'st-cat', text: p.category }) : null
+    ]);
+    var statusSel = stStatusSelect(p.status, function (v) {
+      p.status = v; stSave(data); stRefreshCounters(data);
+      if (stView.filter !== 'All') stRenderList(data);
+    });
+    var actions = h('div', { class: 'st-actions' });
+    if (p.custom) actions.appendChild(h('button', { type: 'button', class: 'v-btn small danger', text: 'Delete', onclick: function () {
+      if (!confirm('Remove ' + p.platform + ' from your tracker?')) return;
+      data.profiles = data.profiles.filter(function (x) { return x.id !== p.id; });
+      stSave(data); stRefreshCounters(data); stRenderList(data); stRenderChips(data); toast('Profile removed');
+    } }));
+    var note = h('textarea', { class: 'st-in st-note', rows: '2', placeholder: 'Monetization, flags, insights…', 'aria-label': 'Monetization / Flags / Insights for ' + p.platform });
+    note.value = p.note || '';
+    note.addEventListener('input', function () { p.note = note.value; stSave(data); });
+    return h('div', { class: 'st-card', 'data-id': p.id }, [
+      head,
+      stCell('Status', statusSel, 'st-c-status'),
+      stCell('Followers', stInput(p.followers, '—', 'text', function (v) { p.followers = v; stSave(data); stRefreshCounters(data); }, 'Followers for ' + p.platform)),
+      stCell('Views', stInput(p.views, '—', 'text', function (v) { p.views = v; stSave(data); stRefreshCounters(data); }, 'Views for ' + p.platform)),
+      stCell('Last Posted', stInput(p.lastPosted, '', 'date', function (v) { p.lastPosted = v; stSave(data); }, 'Last posted on ' + p.platform)),
+      stCell('Monetization / Flags / Insights', note, 'st-c-note'),
+      actions
+    ]);
+  }
+
+  function stRenderList(data) {
+    if (!stRefs || !stRefs.list) return;
+    var shown = data.profiles.filter(stMatches);
+    var nodes = [];
+    if (!shown.length) nodes.push(h('div', { class: 'v-empty' }, [h('b', { text: 'No profiles match' }), 'Try another filter or clear the search.']));
+    else {
+      nodes.push(h('div', { class: 'st-headrow', 'aria-hidden': 'true' }, ['Platform', 'Status', 'Followers', 'Views', 'Last Posted', 'Monetization / Flags / Insights', ''].map(function (t) { return h('span', { text: t }); })));
+      shown.forEach(function (p) { nodes.push(stProfileCard(data, p)); });
+    }
+    stRefs.list.replaceChildren.apply(stRefs.list, nodes);
+    if (stRefs.count) stRefs.count.textContent = shown.length + ' of ' + data.profiles.length + (data.profiles.length === 1 ? ' profile' : ' profiles');
+  }
+  function stRenderChips(data) {
+    if (!stRefs || !stRefs.chips) return;
+    stRefs.chips.replaceChildren.apply(stRefs.chips, ST_FILTERS.map(function (f) {
+      var n = f === 'All' ? data.profiles.length : data.profiles.filter(function (p) { return p.status === f; }).length;
+      return h('button', { type: 'button', class: 'v-chip' + (stView.filter === f ? ' on' : ''), text: f + ' (' + n + ')', onclick: function () { stView.filter = f; stRenderChips(data); stRenderList(data); } });
+    }));
+  }
+
+  function stOpenAdd(data) {
+    var plat = textInput('', 'e.g. XNXX'), handle = textInput('', 'Your name on that platform'), url = textInput('', 'https://…', 'url'), cat = textInput('', 'e.g. Video & Clips');
+    var status = 'Active';
+    var sel = stStatusSelect(status, function (v) { status = v; });
+    var msg = h('div', { class: 'v-err' });
+    var ref = openSheet('Add Profile', [
+      field('Platform', plat), field('Handle', handle), field('Profile URL', url), field('Category', cat), field('Status', sel), msg,
+      h('div', { class: 'v-savebar' }, [h('button', { type: 'button', class: 'v-btn primary', text: 'Add Profile', onclick: function () {
+        var name = plat.value.trim();
+        if (!name) { msg.textContent = 'Enter a platform name.'; return; }
+        data.profiles.push(stFreshProfile({ id: 'custom-' + uid(), platform: name, handle: handle.value.trim(), url: stSafeUrl(url.value), category: cat.value.trim(), status: status, custom: true }));
+        stSave(data); ref.close(); renderVault(); toast('Profile added');
+      } })])
+    ]);
+    setTimeout(function () { plat.focus(); }, 50);
+  }
+  function stExport(data) {
+    var out = { format: 'kaidagod_status_tracker', version: 1, exported: new Date().toISOString(), overall: data.overall, profiles: data.profiles, removedDefaults: data.removedDefaults };
+    downloadBlob(new Blob([JSON.stringify(out, null, 2)], { type: 'application/json' }), 'status-insights-' + stamp() + '.json');
+    toast('Status tracker exported');
+  }
+  function stImport(data, file) {
+    file.text().then(function (txt) {
+      var d = JSON.parse(txt);
+      if (!d || d.format !== 'kaidagod_status_tracker' || !Array.isArray(d.profiles)) throw new Error('Not a Status & Insights export file.');
+      if (!confirm('Replace the current tracker with this file (' + d.profiles.length + ' profiles)?')) return;
+      data.overall = Object.assign(stFresh().overall, d.overall || {});
+      data.profiles = d.profiles.filter(function (p) { return p && p.id; }).map(function (p) { return Object.assign(stFreshProfile(p), p); });
+      data.removedDefaults = Array.isArray(d.removedDefaults) ? d.removedDefaults : [];
+      stSave(data, false); renderVault(); toast('Status tracker imported');
+    }).catch(function (e) { toast('Import failed: ' + (e && e.message || e)); });
+  }
+
+  function renderStatusTab(root) {
+    var data = stLoad();
+    stRefs = {};
+    root.appendChild(vaultTopBar('status'));
+
+    // Overall status card
+    var overallSel = h('select', { class: 'st-status st-overall-sel', 'aria-label': 'Current creator status' });
+    ST_OVERALL.forEach(function (o) { var op = h('option', { value: o, text: o }); if (o === data.overall.status) op.selected = true; overallSel.appendChild(op); });
+    overallSel.addEventListener('change', function () { data.overall.status = overallSel.value; stSave(data); });
+    var focus = stInput(data.overall.focus, 'Current focus / goal', 'text', function (v) { data.overall.focus = v; stSave(data); }, 'Current Focus / Goal');
+    var next = stInput(data.overall.next, 'What is next on your list?', 'text', function (v) { data.overall.next = v; stSave(data); }, 'Next Priority');
+    stRefs.updated = h('div', { class: 'st-updated', text: stFmtUpdated(data.overall.updated) });
+    var overall = h('section', { class: 'st-overall', 'aria-label': 'My Overall Status' }, [
+      h('div', { class: 'st-overall-head' }, [h('h3', { text: 'My Overall Status' }), stRefs.updated]),
+      h('div', { class: 'st-overall-grid' }, [
+        stCell('Current Status', overallSel),
+        stCell('Current Focus / Goal', focus),
+        stCell('Next Priority', next)
+      ])
+    ]);
+    stRefs.stats = h('div', { class: 'v-stats st-stats' }, stCounters(data));
+
+    // Toolbar
+    var search = h('input', { class: 'v-search st-search', type: 'search', placeholder: 'Search platform, handle, notes…', value: stView.q, 'aria-label': 'Search profiles' });
+    search.addEventListener('input', function () { stView.q = search.value; stRenderList(data); });
+    var importInput = h('input', { type: 'file', accept: 'application/json,.json', style: 'display:none' });
+    importInput.addEventListener('change', function () { if (importInput.files && importInput.files[0]) stImport(data, importInput.files[0]); importInput.value = ''; });
+    var tools = h('div', { class: 'st-tools' }, [
+      search,
+      h('div', { class: 'v-actions st-toolbtns' }, [
+        h('button', { type: 'button', class: 'v-btn small primary', text: '+ Add Profile', onclick: function () { stOpenAdd(data); } }),
+        h('button', { type: 'button', class: 'v-btn small', text: 'Export JSON', onclick: function () { stExport(data); } }),
+        h('button', { type: 'button', class: 'v-btn small', text: 'Import JSON', onclick: function () { importInput.click(); } }),
+        importInput
+      ])
+    ]);
+    stRefs.chips = h('div', { class: 'v-frow st-chips', role: 'group', 'aria-label': 'Filter by status' });
+    stRefs.count = h('div', { class: 'v-count' });
+    stRefs.list = h('div', { class: 'st-list' });
+
+    var foot = h('div', { class: 'st-foot' }, [
+      h('p', { class: 'v-note', text: 'Private · saved only in this browser. Export JSON to keep a copy or move it to another device.' }),
+      h('button', { type: 'button', class: 'v-btn small danger', text: 'Reset defaults', onclick: function () {
+        if (!confirm('Reset the Status & Insights tracker to its defaults? Your edits, numbers, and added profiles on this tab will be replaced.')) return;
+        try { localStorage.removeItem(ST_KEY); } catch (e) {}
+        stView = { filter: 'All', q: '' };
+        renderVault(); toast('Tracker reset to defaults');
+      } })
+    ]);
+
+    root.appendChild(h('main', { class: 'v-main st-main' }, [
+      h('div', { class: 'v-h1' }, [
+        h('div', {}, [h('h2', { text: 'Status & Insights' }), h('div', { class: 'v-sub', text: 'My status and every profile in one spot · Private' })])
+      ]),
+      overall, stRefs.stats, tools, stRefs.chips, stRefs.count, stRefs.list, foot
+    ]));
+    stRenderChips(data);
+    stRenderList(data);
+  }
 
   /* ---------- entry points ---------- */
   function init() {
