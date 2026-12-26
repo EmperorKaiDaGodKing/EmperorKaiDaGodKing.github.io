@@ -4,7 +4,7 @@
   'use strict';
 
   var DB_NAME = 'kaidagod_vault_v1';
-  var DB_VERSION = 1;
+  var DB_VERSION = 2;
   var PIN_KEY = 'kaidagod_vault_pin';
   var STARTER_ALBUMS = ['Ready to Post', 'Thong Archive', 'Warm-Up Clips', 'Toy Sets', 'AI vs Real'];
   var CUTS = ['Thong', 'G-String', 'Side-Tie G-String', 'Cheeky Brief', 'Low-Rise Bikini Brief'];
@@ -16,6 +16,7 @@
     unlocked: false,
     albums: [],
     items: [],
+    posts: [],
     filters: { album: 'all', status: 'all', cut: 'all', face: 'all', toy: 'all', platform: 'all', q: '' },
     urls: new Map(),
     root: null,
@@ -69,6 +70,7 @@
         if (!db.objectStoreNames.contains('albums')) db.createObjectStore('albums', { keyPath: 'id' });
         if (!db.objectStoreNames.contains('items')) db.createObjectStore('items', { keyPath: 'id' });
         if (!db.objectStoreNames.contains('meta')) db.createObjectStore('meta', { keyPath: 'key' });
+        if (!db.objectStoreNames.contains('posts')) db.createObjectStore('posts', { keyPath: 'id' });
       };
       req.onsuccess = function () { resolve(req.result); };
       req.onerror = function () { reject(req.error); };
@@ -93,20 +95,21 @@
   function getMeta(key) { return openDB().then(function (db) { return reqP(db.transaction('meta').objectStore('meta').get(key)); }); }
 
   function loadAll() {
-    return Promise.all([getAll('albums'), getAll('items'), getMeta('seeded')]).then(function (r) {
-      var albums = r[0], seeded = r[2];
+    return Promise.all([getAll('albums'), getAll('items'), getMeta('seeded'), getAll('posts')]).then(function (r) {
+      var albums = r[0], seeded = r[2], posts = r[3] || [];
       if (!seeded) {
         var now = Date.now();
         var starters = STARTER_ALBUMS.map(function (name, i) { return { id: uid(), name: name, order: i, created: now + i }; });
         return tx(['albums', 'meta'], 'readwrite', function (t) {
           starters.forEach(function (a) { t.objectStore('albums').put(a); });
           t.objectStore('meta').put({ key: 'seeded', value: true });
-        }).then(function () { state.albums = albums.concat(starters); state.items = r[1]; });
+        }).then(function () { state.albums = albums.concat(starters); state.items = r[1]; state.posts = posts; });
       }
-      state.albums = albums; state.items = r[1];
+      state.albums = albums; state.items = r[1]; state.posts = posts;
     }).then(function () {
       state.albums.sort(function (a, b) { return (a.order - b.order) || (a.created - b.created); });
       state.items.sort(function (a, b) { return b.created - a.created; });
+      state.posts.sort(function (a, b) { return (b.updated || b.created || 0) - (a.updated || a.created || 0); });
     });
   }
 
@@ -583,6 +586,7 @@
     if (state.root) { state.root.remove(); state.root = null; }
     state.urls.forEach(function (u) { URL.revokeObjectURL(u); });
     state.urls.clear();
+    rpClearTempUrls();
     setHash(false);
     window.scrollTo(0, 0);
   }
@@ -1110,9 +1114,10 @@
     renderSteps();
 
     nodes.push(h('div', { class: 'v-detail-actions' }, [
-      h('button', { class: 'v-btn', type: 'button', text: 'Copy Caption', onclick: function () { copyText(model.caption, 'Caption'); } }),
-      h('button', { class: 'v-btn', type: 'button', text: 'Copy Tags', onclick: function () { copyText(model.tags, 'Tags'); } }),
-      item.blob ? h('button', { class: 'v-btn', type: 'button', text: 'Save File', onclick: function () { downloadBlob(item.blob, item.fileName || (item.title || 'item')); } }) : null
+      h('button', { class: 'v-btn primary small', type: 'button', text: 'Send to Remote Post', onclick: function () { ref.close(); rpStartFromCatalog(Object.assign({}, item, model, { blob: item.blob, thumb: item.thumb })); } }),
+      h('button', { class: 'v-btn small', type: 'button', text: 'Copy Caption', onclick: function () { copyText(model.caption, 'Caption'); } }),
+      h('button', { class: 'v-btn small', type: 'button', text: 'Copy Tags', onclick: function () { copyText(model.tags, 'Tags'); } }),
+      item.blob ? h('button', { class: 'v-btn small', type: 'button', text: 'Save File', onclick: function () { downloadBlob(item.blob, item.fileName || (item.title || 'item')); } }) : null
     ]));
     nodes.push(field('Quick Status', statusWrap));
     nodes = nodes.concat(metaFields(model));
@@ -1379,6 +1384,7 @@
     root.textContent = '';
     if (state.vaultTab === 'status') { renderStatusTab(root); root.scrollTop = scrollY; return; }
     if (state.vaultTab === 'wheel') { renderWheelTab(root); root.scrollTop = scrollY; return; }
+    if (state.vaultTab === 'post') { renderPostTab(root); root.scrollTop = scrollY; return; }
     root.appendChild(vaultRevealActiveTab(vaultTopBar('catalog')));
 
     var items = state.items;
@@ -1444,7 +1450,8 @@
         h('button', { type: 'button', role: 'tab', 'aria-selected': 'false', text: 'Public Hub', onclick: lock }),
         tab('catalog', 'Catalog & Archive'),
         tab('status', 'Status & Insights'),
-        tab('wheel', '365 Wheel')
+        tab('wheel', '365 Wheel'),
+        tab('post', 'Remote Post')
       ]),
       h('button', { type: 'button', class: 'v-lockbtn', onclick: lock, text: 'Hide / Lock' })
     ]);
@@ -2159,6 +2166,1173 @@
       h('p', { class: 'w-muted', text: 'Grouped by color family, in the same order as your swatch wall. Star and gold label = non-thong cut. Badge = records. Tap a pair to see its wheel slots.' }),
       chips, search, count, grid
     ]);
+  }
+
+  /* ---------- Remote Post tab (private post studio, drafts, launchpad & optional API/webhook relay) ---------- */
+  var RP_CFG_KEY = 'kaidagod_vault_remote_cfg_v1';
+  var RP_STATUSES = ['Draft', 'Queued', 'Posted'];
+  var RP_FEED_META = {
+    redgifs:        { uploadUrl: 'https://www.redgifs.com/create',                   mode: 'studio', publicFeed: true,  tagStyle: 'comma', hint: '40–60s warm-up loops & teasers · keep faceless' },
+    x:              { uploadUrl: 'https://x.com/compose/post',                       mode: 'intent', publicFeed: true,  tagStyle: 'hash',  maxChars: 280, hint: 'Pre-fills tweet composer · 280 char limit · faceless for public' },
+    xhamster:       { uploadUrl: 'https://xhamster.com/my/uploads',                  mode: 'studio', publicFeed: true,  tagStyle: 'comma', hint: 'Creator uploads · goal: 5+ min monetizable clips, avoid flags' },
+    pornhub:        { uploadUrl: 'https://www.pornhub.com/upload',                   mode: 'studio', publicFeed: true,  tagStyle: 'comma', hint: 'Model upload studio · goal: 5+ min monetizable clips' },
+    xvideos:        { uploadUrl: 'https://www.xvideos.com/account/uploads/new',      mode: 'studio', publicFeed: true,  tagStyle: 'comma', hint: 'Channel sekai_ichi upload · goal: 5+ min clips, avoid flags' },
+    faphouse:       { uploadUrl: 'https://studio.faphouse.com/',                     mode: 'studio', publicFeed: false, tagStyle: 'comma', hint: 'FapHouse Studio · stage drafts & premium model clips' },
+    fikfap:         { uploadUrl: 'https://fikfap.com/upload',                        mode: 'studio', publicFeed: true,  tagStyle: 'hash',  hint: 'Short vertical clips · fast teaser drop' },
+    sheer:          { uploadUrl: 'https://www.sheer.com/kaikingthonger',             mode: 'studio', publicFeed: false, tagStyle: 'hash',  hint: 'Sheer posts & memberships' },
+    xhamsterlive:   { uploadUrl: 'https://xhamsterlive.com/EmperorKaiDaGodKing',     mode: 'studio', publicFeed: false, tagStyle: 'hash',  hint: 'Live cam profile feed & announcements' },
+    fancentro:      { uploadUrl: 'https://fancentro.com/admin',                      mode: 'studio', publicFeed: false, tagStyle: 'hash',  hint: 'Exclusive videos & private stories' },
+    myclub:         { uploadUrl: 'https://my.club/KaiThongerCaliKing',               mode: 'studio', publicFeed: false, tagStyle: 'hash',  hint: 'Locked clips & fit checks' },
+    patreon:        { uploadUrl: 'https://www.patreon.com/posts/new',                mode: 'studio', publicFeed: false, tagStyle: 'comma', hint: 'New Patreon post · styling & AI experiments' },
+    tiktok:         { uploadUrl: 'https://www.tiktok.com/tiktokstudio/upload',       mode: 'studio', publicFeed: true,  tagStyle: 'hash',  hint: 'Short videos & fit checks · SFW only' },
+    snapchat:       { uploadUrl: 'https://my.snapchat.com/',                         mode: 'studio', publicFeed: false, tagStyle: 'hash',  hint: 'Snapchat story / spotlight drop' },
+    telegram:       { uploadUrl: 'https://t.me/GodsGiftWorldsCurse',                 mode: 'api',    publicFeed: false, tagStyle: 'hash',  maxChars: 1024, hint: 'Direct Telegram message / channel share' },
+    telegramlounge: { uploadUrl: 'https://t.me/ebonymalethonger',                    mode: 'api',    publicFeed: true,  tagStyle: 'hash',  maxChars: 1024, hint: 'My Male Thong Lounge · supports Direct Bot API send' },
+    deviantart:     { uploadUrl: 'https://www.deviantart.com/submit/',               mode: 'studio', publicFeed: true,  tagStyle: 'comma', hint: 'Submit deviation / gallery post' },
+    fascinum:       { uploadUrl: 'https://www.fascinum.men/member/166/',             mode: 'studio', publicFeed: true,  tagStyle: 'comma', hint: 'Member profile update' },
+    thongforum:     { uploadUrl: 'https://shyblkthongluvr.aimoo.com/Category/RedGifs_Uploads-32265-1', mode: 'studio', publicFeed: true, tagStyle: 'comma', hint: 'Forum topic in RedGifs Uploads board' },
+    allmylinks:     { uploadUrl: 'https://allmylinks.com/blkmalethonger8',           mode: 'hub',    publicFeed: true,  tagStyle: 'hash',  hint: 'Link directory hub' },
+    gravatar:       { uploadUrl: 'https://gravatar.com/kaidagodsemperor',            mode: 'hub',    publicFeed: true,  tagStyle: 'hash',  hint: 'Gravatar profile hub' },
+    linkme:         { uploadUrl: 'https://link.me/emperorgodkai',                    mode: 'hub',    publicFeed: true,  tagStyle: 'hash',  hint: 'Second link hub by SeKai Ichi' }
+  };
+  var RP_PRESETS = [
+    { label: 'Video & Clips', ids: ['xhamster', 'pornhub', 'xvideos', 'faphouse', 'fikfap'] },
+    { label: 'Quick Teasers', ids: ['redgifs', 'x', 'telegramlounge', 'fikfap'] },
+    { label: 'Fan & VIP',     ids: ['sheer', 'fancentro', 'myclub', 'patreon', 'xhamsterlive'] },
+    { label: 'Socials',       ids: ['x', 'tiktok', 'snapchat', 'telegramlounge', 'deviantart'] },
+    { label: 'All Posting',   ids: ['redgifs', 'x', 'xhamster', 'pornhub', 'xvideos', 'faphouse', 'fikfap', 'sheer', 'xhamsterlive', 'fancentro', 'myclub', 'patreon', 'tiktok', 'snapchat', 'telegram', 'telegramlounge', 'deviantart', 'fascinum', 'thongforum'] }
+  ];
+  var RP_CAT_ORDER = ['Featured', 'Video & Clips', 'Live & Fan Platforms', 'Socials & Microblogs', 'Directories & Extras', 'Custom'];
+
+  var rpView = { filter: 'All', feedFilter: 'all', q: '', composerOpen: true };
+  var rpDraft = null;
+  var rpTempUrls = [];
+
+  function rpClearTempUrls() {
+    rpTempUrls.forEach(function (u) { try { URL.revokeObjectURL(u); } catch (e) {} });
+    rpTempUrls = [];
+  }
+  function rpTempUrl(blob) {
+    if (!blob) return null;
+    var u = URL.createObjectURL(blob);
+    rpTempUrls.push(u);
+    return u;
+  }
+  function rpCfgLoad() {
+    try {
+      var c = JSON.parse(localStorage.getItem(RP_CFG_KEY) || 'null');
+      if (c && typeof c === 'object') return Object.assign({ tgToken: '', tgChat: '@ebonymalethonger', webhookUrl: '', webhookSecret: '', webhookHeader: 'Authorization', webhookIncludeMedia: false, defaultCrossPromo: true }, c);
+    } catch (e) {}
+    return { tgToken: '', tgChat: '@ebonymalethonger', webhookUrl: '', webhookSecret: '', webhookHeader: 'Authorization', webhookIncludeMedia: false, defaultCrossPromo: true };
+  }
+  function rpCfgSave(cfg) {
+    try { localStorage.setItem(RP_CFG_KEY, JSON.stringify(cfg)); } catch (e) { toast('Could not save connection settings'); }
+  }
+  function rpAllFeeds() {
+    var st = stLoad();
+    var out = [], seen = {};
+    function makeFeed(p) {
+      var m = RP_FEED_META[p.id] || {};
+      var url = stSafeUrl(p.url || '');
+      return {
+        id: p.id,
+        platform: p.platform,
+        handle: p.handle || '',
+        category: p.category || 'Custom',
+        profileUrl: url,
+        uploadUrl: m.uploadUrl || url,
+        mode: m.mode || 'studio',
+        publicFeed: m.publicFeed !== undefined ? m.publicFeed : true,
+        tagStyle: m.tagStyle || 'hash',
+        maxChars: m.maxChars || 0,
+        hint: m.hint || (p.note || 'Open feed to upload or post')
+      };
+    }
+    ST_DEFAULTS.forEach(function (d) { seen[d.id] = true; out.push(makeFeed(d)); });
+    (st.profiles || []).forEach(function (p) { if (!seen[p.id]) { seen[p.id] = true; out.push(makeFeed(p)); } });
+    return out;
+  }
+  function rpFeedById(id, feeds) {
+    var list = feeds || rpAllFeeds();
+    for (var i = 0; i < list.length; i++) if (list[i].id === id) return list[i];
+    return null;
+  }
+  function rpMapCatalogPlatforms(names) {
+    var map = { redgifs: 'redgifs', x: 'x', xhamster: 'xhamster', pornhub: 'pornhub', xvideos: 'xvideos', faphouse: 'faphouse', fikfap: 'fikfap', sheer: 'sheer', xhamsterlive: 'xhamsterlive', fancentro: 'fancentro', 'my.club': 'myclub', myclub: 'myclub', patreon: 'patreon', tiktok: 'tiktok', snapchat: 'snapchat', telegram: 'telegramlounge', deviantart: 'deviantart' };
+    var out = [];
+    (names || []).forEach(function (n) {
+      var k = String(n || '').trim().toLowerCase();
+      var id = map[k];
+      if (id && out.indexOf(id) < 0) out.push(id);
+    });
+    return out;
+  }
+  function rpEmptyDraft() {
+    var cfg = rpCfgLoad();
+    return {
+      id: null,
+      title: '',
+      caption: '',
+      tags: '',
+      mediaUrl: '',
+      kind: 'none',
+      blob: null,
+      thumb: null,
+      fileName: '',
+      mime: '',
+      size: 0,
+      duration: 0,
+      face: 'faceless',
+      toy: false,
+      appendCrossPromo: !!cfg.defaultCrossPromo,
+      scheduledFor: '',
+      status: 'Draft',
+      catalogItemId: null,
+      targets: ['xhamster', 'pornhub', 'x'],
+      overrides: {},
+      feedStatus: {},
+      created: null,
+      updated: null
+    };
+  }
+  function rpEnsureDraft() {
+    if (!rpDraft) rpDraft = rpEmptyDraft();
+    return rpDraft;
+  }
+  function rpClonePostToDraft(post, asNew) {
+    var d = rpEmptyDraft();
+    Object.keys(d).forEach(function (k) {
+      if (post[k] !== undefined) {
+        if (k === 'targets') d[k] = (post.targets || []).slice();
+        else if (k === 'overrides' || k === 'feedStatus') d[k] = JSON.parse(JSON.stringify(post[k] || {}));
+        else d[k] = post[k];
+      }
+    });
+    if (asNew) {
+      d.id = null;
+      d.status = 'Draft';
+      d.feedStatus = {};
+      d.created = null;
+      d.updated = null;
+      if (d.title) d.title = d.title + ' (Copy)';
+    }
+    return d;
+  }
+  function rpStartFromCatalog(item) {
+    var d = rpEmptyDraft();
+    d.title = item.title || '';
+    d.caption = item.caption || '';
+    d.tags = item.tags || '';
+    d.mediaUrl = item.link || item.sourceLink || '';
+    d.kind = item.blob ? (item.kind === 'video' ? 'video' : 'image') : (d.mediaUrl ? 'link' : 'none');
+    d.blob = item.blob || null;
+    d.thumb = item.thumb || null;
+    d.fileName = item.fileName || '';
+    d.mime = item.mime || '';
+    d.size = item.size || 0;
+    d.face = item.face === 'visible' ? 'visible' : 'faceless';
+    d.toy = !!item.toy;
+    d.catalogItemId = item.id || null;
+    var mapped = rpMapCatalogPlatforms(item.platforms);
+    if (mapped.length) d.targets = mapped;
+    rpDraft = d;
+    rpView.composerOpen = true;
+    state.vaultTab = 'post';
+    renderVault();
+    toast('Loaded "' + (item.title || 'item') + '" into Remote Post');
+  }
+  function rpFormatTags(raw, style) {
+    var parts = String(raw || '').split(/[\n,]+/).map(function (s) { return s.trim(); }).filter(Boolean);
+    if (parts.length === 1 && /\s+#/.test(' ' + parts[0])) {
+      parts = parts[0].split(/\s+/).map(function (s) { return s.trim(); }).filter(Boolean);
+    }
+    var clean = [];
+    parts.forEach(function (p) {
+      var core = p.replace(/^#+/, '').trim();
+      if (!core) return;
+      if (style === 'hash') {
+        var htag = '#' + core.replace(/[^a-zA-Z0-9_]+/g, '');
+        if (htag.length > 1 && clean.indexOf(htag) < 0) clean.push(htag);
+      } else {
+        if (clean.indexOf(core) < 0) clean.push(core);
+      }
+    });
+    return style === 'hash' ? clean.join(' ') : clean.join(', ');
+  }
+  function rpBuildPacket(post, feed) {
+    var ov = (post.overrides && post.overrides[feed.id]) || {};
+    var title = (ov.title !== undefined && ov.title !== '') ? ov.title : (post.title || '');
+    var caption = (ov.caption !== undefined && ov.caption !== '') ? ov.caption : (post.caption || '');
+    var tagsRaw = (ov.tags !== undefined && ov.tags !== '') ? ov.tags : (post.tags || '');
+    var tags = rpFormatTags(tagsRaw, feed.tagStyle);
+    var promo = (post.appendCrossPromo && caption.indexOf('kaithagodking') < 0 && caption.indexOf('allmylinks.com/blkmalethonger8') < 0) ? CROSS_PROMO : '';
+    var link = stSafeUrl(post.mediaUrl || '');
+    var pieces = [];
+    if (feed.tagStyle === 'hash') {
+      if (caption) pieces.push(caption.trim());
+      else if (title) pieces.push(title.trim());
+      if (link) pieces.push(link);
+      if (promo) pieces.push(promo);
+      if (tags) pieces.push(tags);
+    } else {
+      if (caption) pieces.push(caption.trim());
+      if (promo) pieces.push(promo);
+      if (link) pieces.push(link);
+    }
+    var body = pieces.join('\n\n').trim();
+    var launchUrl = feed.uploadUrl || feed.profileUrl;
+    if (feed.id === 'x') {
+      launchUrl = 'https://x.com/intent/post?text=' + encodeURIComponent(body || title || '');
+    } else if (feed.id === 'telegram' && !rpCfgLoad().tgToken) {
+      if (link || body) launchUrl = 'https://t.me/share/url?url=' + encodeURIComponent(link || 'https://kaidagodsemperor.info') + '&text=' + encodeURIComponent(body || title || '');
+    }
+    return {
+      title: title.trim(),
+      caption: caption.trim(),
+      tags: tags,
+      body: body,
+      full: [title ? 'Title: ' + title.trim() : '', body, (feed.tagStyle === 'comma' && tags) ? 'Tags: ' + tags : ''].filter(Boolean).join('\n\n'),
+      launchUrl: launchUrl,
+      charCount: body.length,
+      overLimit: feed.maxChars > 0 && body.length > feed.maxChars
+    };
+  }
+  function rpFmtDuration(sec) {
+    if (!sec || !isFinite(sec)) return '';
+    var s = Math.round(sec), m = Math.floor(s / 60), r = s % 60;
+    return m + ':' + (r < 10 ? '0' : '') + r;
+  }
+  function rpTodayISO() {
+    var d = new Date(), p = function (n) { return ('0' + n).slice(-2); };
+    return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
+  }
+  function rpFmtDateTime(v) {
+    if (!v) return '';
+    try {
+      var d = typeof v === 'number' ? new Date(v) : new Date(v);
+      if (isNaN(d.getTime())) return String(v);
+      return d.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+    } catch (e) { return String(v); }
+  }
+  function rpSyncStatusTracker(feedId) {
+    try {
+      var data = stLoad();
+      var today = rpTodayISO();
+      var hit = false;
+      data.profiles.forEach(function (p) {
+        if (p.id === feedId) { p.lastPosted = today; hit = true; }
+      });
+      if (hit) stSave(data);
+    } catch (e) {}
+  }
+  function rpSyncCatalogPosted(catalogItemId) {
+    if (!catalogItemId) return Promise.resolve();
+    var it = state.items.filter(function (x) { return x.id === catalogItemId; })[0];
+    if (!it || it.status === 'Posted') return Promise.resolve();
+    return put('items', Object.assign({}, it, { status: 'Posted', updated: Date.now() }));
+  }
+  function rpSaveDraft(desiredStatus, openAfter) {
+    var d = rpEnsureDraft();
+    if (!d.title.trim() && !d.caption.trim() && !d.blob && !d.mediaUrl.trim()) {
+      toast('Add a title, caption, link, or media file first.');
+      return Promise.resolve(null);
+    }
+    var now = Date.now();
+    var isNew = !d.id;
+    var post = {
+      id: d.id || ('post-' + uid()),
+      title: d.title.trim() || (d.fileName ? d.fileName.replace(/\.[^.]+$/, '') : 'Untitled Post'),
+      caption: d.caption.trim(),
+      tags: d.tags.trim(),
+      mediaUrl: stSafeUrl(d.mediaUrl || ''),
+      kind: d.blob ? (d.kind === 'video' ? 'video' : 'image') : (d.mediaUrl.trim() ? 'link' : 'none'),
+      blob: d.blob || null,
+      thumb: d.thumb || null,
+      fileName: d.fileName || '',
+      mime: d.mime || '',
+      size: d.size || 0,
+      duration: d.duration || 0,
+      face: d.face === 'visible' ? 'visible' : 'faceless',
+      toy: !!d.toy,
+      appendCrossPromo: !!d.appendCrossPromo,
+      scheduledFor: d.scheduledFor || '',
+      status: desiredStatus || d.status || 'Draft',
+      catalogItemId: d.catalogItemId || null,
+      targets: (d.targets || []).slice(),
+      overrides: JSON.parse(JSON.stringify(d.overrides || {})),
+      feedStatus: JSON.parse(JSON.stringify(d.feedStatus || {})),
+      created: d.created || now,
+      updated: now
+    };
+    return put('posts', post).then(function () {
+      dropUrls(post.id);
+      if (isNew && !openAfter) {
+        rpDraft = rpEmptyDraft();
+      } else {
+        rpDraft = rpClonePostToDraft(post, false);
+      }
+      return loadAll();
+    }).then(function () {
+      renderVault();
+      toast(post.status === 'Draft' ? 'Draft saved' : post.status === 'Queued' ? 'Saved to Queue' : 'Post saved');
+      if (openAfter) rpOpenLaunchpad(post.id);
+      return post;
+    }).catch(function (e) {
+      toast('Could not save post: ' + (e && e.message || e));
+      return null;
+    });
+  }
+  function rpSetFeedState(postId, feedId, nextState, remoteNote) {
+    var post = state.posts.filter(function (x) { return x.id === postId; })[0];
+    if (!post) return Promise.resolve(null);
+    var fs = Object.assign({}, post.feedStatus || {});
+    fs[feedId] = { state: nextState, at: Date.now(), remoteNote: remoteNote || '' };
+    var targets = post.targets || [];
+    var allPosted = targets.length > 0 && targets.every(function (id) { return fs[id] && fs[id].state === 'posted'; });
+    var updated = Object.assign({}, post, {
+      feedStatus: fs,
+      status: allPosted ? 'Posted' : (post.status === 'Posted' && !allPosted ? 'Queued' : post.status),
+      updated: Date.now()
+    });
+    return put('posts', updated).then(function () {
+      if (nextState === 'posted') rpSyncStatusTracker(feedId);
+      return allPosted ? rpSyncCatalogPosted(updated.catalogItemId) : Promise.resolve();
+    }).then(loadAll).then(function () {
+      if (rpDraft && rpDraft.id === updated.id) rpDraft = rpClonePostToDraft(updated, false);
+      renderVault();
+      return updated;
+    });
+  }
+
+  /* ---------- Remote API / Webhook dispatch ---------- */
+  function rpSendTelegram(post, feed, cfg, btn) {
+    if (!cfg.tgToken || !cfg.tgChat) { toast('Add your Telegram Bot Token & Chat ID in Remote Connections first.'); rpOpenConnections(); return; }
+    var pkt = rpBuildPacket(post, feed);
+    var base = 'https://api.telegram.org/bot' + encodeURIComponent(cfg.tgToken.trim());
+    var isImg = post.blob && post.kind === 'image';
+    var isVid = post.blob && post.kind === 'video';
+    var fd = new FormData();
+    fd.append('chat_id', cfg.tgChat.trim());
+    var endpoint = '/sendMessage';
+    if (isImg) {
+      endpoint = '/sendPhoto';
+      fd.append('photo', post.blob, post.fileName || 'photo.jpg');
+      if (pkt.body) fd.append('caption', pkt.body.slice(0, 1024));
+    } else if (isVid) {
+      endpoint = '/sendVideo';
+      fd.append('video', post.blob, post.fileName || 'clip.mp4');
+      if (pkt.body) fd.append('caption', pkt.body.slice(0, 1024));
+    } else {
+      fd.append('text', (pkt.body || pkt.title || 'New post').slice(0, 4096));
+    }
+    if (btn) { btn.disabled = true; btn.textContent = 'Sending…'; }
+    return fetch(base + endpoint, { method: 'POST', body: fd }).then(function (r) {
+      return r.json().catch(function () { return { ok: false, description: 'HTTP ' + r.status }; });
+    }).then(function (res) {
+      if (!res || !res.ok) throw new Error((res && res.description) || 'Telegram rejected the request');
+      toast('Posted to Telegram (' + cfg.tgChat.trim() + ')');
+      return rpSetFeedState(post.id, feed.id, 'posted', 'Sent via Telegram Bot API');
+    }).catch(function (e) {
+      toast('Telegram error: ' + (e && e.message || e));
+      if (btn) { btn.disabled = false; btn.textContent = 'Send via Telegram Bot'; }
+    });
+  }
+  function rpPushWebhook(post, action, cfg, statusEl, btn) {
+    var url = stSafeUrl(cfg.webhookUrl || '');
+    if (!url) { toast('Set a Webhook / Relay URL in Remote Connections first.'); rpOpenConnections(); return; }
+    var feeds = rpAllFeeds();
+    var targetPackets = (post.targets || []).map(function (id) {
+      var f = rpFeedById(id, feeds);
+      if (!f) return null;
+      var pkt = rpBuildPacket(post, f);
+      return { id: f.id, platform: f.platform, handle: f.handle, profileUrl: f.profileUrl, uploadUrl: f.uploadUrl, title: pkt.title, caption: pkt.caption, tags: pkt.tags, body: pkt.body };
+    }).filter(Boolean);
+    var payload = {
+      source: 'kaidagodsemperor.info',
+      action: action,
+      sentAt: new Date().toISOString(),
+      post: {
+        id: post.id,
+        title: post.title,
+        caption: post.caption,
+        tags: post.tags,
+        mediaUrl: post.mediaUrl || '',
+        kind: post.kind,
+        fileName: post.fileName || '',
+        mime: post.mime || '',
+        size: post.size || 0,
+        duration: post.duration || 0,
+        face: post.face,
+        toy: !!post.toy,
+        scheduledFor: post.scheduledFor || '',
+        status: post.status
+      },
+      feeds: targetPackets
+    };
+    if (btn) btn.disabled = true;
+    if (statusEl) statusEl.textContent = 'Sending "' + action + '" payload to relay…';
+    var mediaP = Promise.resolve();
+    if (cfg.webhookIncludeMedia && post.blob && post.size <= 8 * 1024 * 1024) {
+      mediaP = blobToDataURL(post.blob).then(function (dataUrl) { payload.post.mediaDataUrl = dataUrl; });
+    }
+    var headers = { 'Content-Type': 'application/json' };
+    if (cfg.webhookSecret && cfg.webhookSecret.trim()) {
+      var hName = (cfg.webhookHeader || 'Authorization').trim() || 'Authorization';
+      headers[hName] = hName.toLowerCase() === 'authorization' && cfg.webhookSecret.trim().indexOf(' ') < 0
+        ? ('Bearer ' + cfg.webhookSecret.trim())
+        : cfg.webhookSecret.trim();
+    }
+    return mediaP.then(function () {
+      return fetch(url, { method: 'POST', headers: headers, body: JSON.stringify(payload) });
+    }).then(function (r) {
+      return r.text().then(function (txt) {
+        if (!r.ok) throw new Error('HTTP ' + r.status + (txt ? ': ' + txt.slice(0, 120) : ''));
+        if (statusEl) statusEl.textContent = 'Relay accepted (' + r.status + ') at ' + new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+        toast('Sent "' + action + '" to remote relay');
+      });
+    }).catch(function (e) {
+      if (statusEl) statusEl.textContent = 'Relay error: ' + (e && e.message || e);
+      toast('Relay failed: ' + (e && e.message || e));
+    }).then(function () {
+      if (btn) btn.disabled = false;
+    });
+  }
+
+  /* ---------- Catalog Picker Modal ---------- */
+  function rpOpenCatalogPicker() {
+    var items = state.items.slice().sort(function (a, b) {
+      var ra = a.status === 'Ready to Post' ? 0 : 1, rb = b.status === 'Ready to Post' ? 0 : 1;
+      return (ra - rb) || (b.created - a.created);
+    });
+    var q = '';
+    var search = h('input', { class: 'v-search', type: 'search', placeholder: 'Search Catalog items by title, cut, color, platform…', 'aria-label': 'Search Catalog items' });
+    var list = h('div', { class: 'rp-pick-grid' });
+    var ref = null;
+    function draw() {
+      list.textContent = '';
+      var shown = items.filter(function (it) {
+        if (!q) return true;
+        return [it.title, it.cut, it.color, it.caption, it.tags, (it.platforms || []).join(' ')].join(' ').toLowerCase().indexOf(q) >= 0;
+      });
+      if (!shown.length) {
+        list.appendChild(h('div', { class: 'v-empty', style: 'grid-column:1/-1' }, [
+          h('b', { text: items.length ? 'No matching Catalog items' : 'Catalog & Archive is empty' }),
+          items.length ? 'Try another search term.' : 'Upload media right in the Remote Post composer, or add items in Catalog & Archive first.'
+        ]));
+        return;
+      }
+      shown.forEach(function (it) {
+        var thumb = h('div', { class: 'rp-pick-thumb' });
+        var t = it.thumb || (it.kind === 'image' ? it.blob : null);
+        if (t) thumb.appendChild(h('img', { src: urlFor(it, it.thumb ? 'thumb' : 'full'), alt: '' }));
+        else thumb.appendChild(h('span', { text: it.kind === 'video' ? '▶ VIDEO' : (it.kind === 'link' ? 'LINK' : 'ITEM') }));
+        list.appendChild(h('button', { type: 'button', class: 'rp-pick-card', onclick: function () {
+          if (ref) ref.close();
+          rpStartFromCatalog(it);
+        } }, [
+          thumb,
+          h('div', { class: 'rp-pick-info' }, [
+            h('b', { text: it.title || 'Untitled' }),
+            h('div', { class: 'v-pills' }, [
+              h('span', { class: 'v-pill cut', text: it.status || 'Raw' }),
+              h('span', { class: 'v-pill', text: it.face === 'visible' ? 'Face Visible' : 'Faceless' }),
+              it.cut ? h('span', { class: 'v-pill', text: it.cut + (it.color ? ' · ' + it.color : '') }) : null
+            ])
+          ])
+        ]));
+      });
+    }
+    search.addEventListener('input', function () { q = search.value.trim().toLowerCase(); draw(); });
+    draw();
+    ref = openSheet('Pick from Catalog & Archive', [search, list], { wide: true });
+  }
+
+  /* ---------- Remote Connections Modal ---------- */
+  function rpOpenConnections() {
+    var cfg = rpCfgLoad();
+    var tgToken = h('input', { type: 'password', autocomplete: 'off', placeholder: cfg.tgToken ? 'Bot token saved · paste new token to replace' : '123456:ABC-DEF… (from @BotFather)' });
+    var tgChat = textInput(cfg.tgChat || '@ebonymalethonger', '@ebonymalethonger or numeric chat ID');
+    var tgStatus = h('div', { class: 'v-progress' });
+
+    var whUrl = textInput(cfg.webhookUrl || '', 'https://your-cloud-run-or-webhook.example/post', 'url');
+    var whHeader = textInput(cfg.webhookHeader || 'Authorization', 'Authorization or X-Relay-Secret');
+    var whSecret = h('input', { type: 'password', autocomplete: 'off', placeholder: cfg.webhookSecret ? 'Secret saved · paste new value to replace' : 'Optional Bearer token or webhook secret' });
+    var whMedia = h('input', { type: 'checkbox', checked: !!cfg.webhookIncludeMedia });
+    var defPromo = h('input', { type: 'checkbox', checked: !!cfg.defaultCrossPromo });
+    var whStatus = h('div', { class: 'v-progress' });
+
+    var samplePayload = JSON.stringify({
+      source: 'kaidagodsemperor.info',
+      action: 'draft | post',
+      post: { id: 'post-...', title: '...', caption: '...', tags: '...', mediaUrl: '...', face: 'faceless', toy: false, scheduledFor: '' },
+      feeds: [{ id: 'x', platform: 'X', handle: '@KaiDaGodEmperor', title: '...', caption: '...', tags: '#...', body: '...' }]
+    }, null, 2);
+
+    var ref = null;
+    function readDraftCfg() {
+      return {
+        tgToken: tgToken.value.trim() || cfg.tgToken || '',
+        tgChat: tgChat.value.trim() || '@ebonymalethonger',
+        webhookUrl: stSafeUrl(whUrl.value.trim()),
+        webhookHeader: whHeader.value.trim() || 'Authorization',
+        webhookSecret: whSecret.value.trim() || cfg.webhookSecret || '',
+        webhookIncludeMedia: !!whMedia.checked,
+        defaultCrossPromo: !!defPromo.checked
+      };
+    }
+    var nodes = [
+      h('p', { class: 'v-note', text: 'All credentials stay in this browser only (localStorage). Platforms without public posting APIs (xHamster, Pornhub, xVideos, FapHouse, RedGifs, etc.) use the 1-click Launchpad.' }),
+      h('div', { class: 'v-sep' }),
+      h('div', { class: 'v-label', text: 'Telegram Bot Direct Posting (Optional)' }),
+      h('p', { class: 'v-note', text: 'Add a bot as Admin in your Telegram Lounge (@ebonymalethonger) to send text, photos, or videos straight from this tab.' }),
+      field('Telegram Bot Token', tgToken),
+      field('Channel / Chat ID', tgChat),
+      h('div', { class: 'v-detail-actions' }, [
+        h('button', { type: 'button', class: 'v-btn small', text: 'Test Telegram Bot', onclick: function () {
+          var c = readDraftCfg();
+          if (!c.tgToken) { tgStatus.textContent = 'Enter a Bot Token first.'; return; }
+          tgStatus.textContent = 'Checking bot…';
+          fetch('https://api.telegram.org/bot' + encodeURIComponent(c.tgToken) + '/getMe')
+            .then(function (r) { return r.json(); })
+            .then(function (d) { tgStatus.textContent = d && d.ok ? ('Connected as @' + d.result.username) : ('Error: ' + ((d && d.description) || 'Invalid token')); })
+            .catch(function (e) { tgStatus.textContent = 'Request failed: ' + (e && e.message || e); });
+        } }),
+        cfg.tgToken ? h('button', { type: 'button', class: 'v-btn small danger', text: 'Clear Bot Token', onclick: function () {
+          cfg.tgToken = ''; tgToken.value = ''; rpCfgSave(cfg); tgStatus.textContent = 'Bot token cleared.'; renderVault();
+        } }) : null
+      ]),
+      tgStatus,
+      h('div', { class: 'v-sep' }),
+      h('div', { class: 'v-label', text: 'Custom Webhook / Cloud Run Relay (Optional)' }),
+      h('p', { class: 'v-note', text: 'Connect Make, Zapier, n8n, or a personal Cloud Run relay to forward drafts or trigger automated posts (e.g. X API, schedulers).' }),
+      field('Relay Webhook URL', whUrl),
+      h('div', { class: 'v-row2' }, [field('Auth Header Name', whHeader), field('Auth Secret / Bearer Token', whSecret)]),
+      h('label', { class: 'rp-check' }, [whMedia, h('span', { text: 'Include media as base64 data URL in webhook JSON (files up to 8 MB)' })]),
+      h('label', { class: 'rp-check' }, [defPromo, h('span', { text: 'Append RedGifs + AllMyLinks cross-promo line by default on new drafts' })]),
+      h('div', { class: 'v-detail-actions', style: 'margin-top:8px' }, [
+        h('button', { type: 'button', class: 'v-btn small', text: 'Send Test Ping', onclick: function () {
+          var c = readDraftCfg();
+          if (!c.webhookUrl) { whStatus.textContent = 'Enter a valid https:// Webhook URL first.'; return; }
+          whStatus.textContent = 'Pinging relay…';
+          var hdrs = { 'Content-Type': 'application/json' };
+          if (c.webhookSecret) hdrs[c.webhookHeader] = c.webhookHeader.toLowerCase() === 'authorization' && c.webhookSecret.indexOf(' ') < 0 ? ('Bearer ' + c.webhookSecret) : c.webhookSecret;
+          fetch(c.webhookUrl, { method: 'POST', headers: hdrs, body: JSON.stringify({ source: 'kaidagodsemperor.info', action: 'ping', sentAt: new Date().toISOString() }) })
+            .then(function (r) { whStatus.textContent = r.ok ? ('Relay responded HTTP ' + r.status + ' OK') : ('Relay returned HTTP ' + r.status); })
+            .catch(function (e) { whStatus.textContent = 'Ping failed (check URL or CORS): ' + (e && e.message || e); });
+        } }),
+        cfg.webhookUrl ? h('button', { type: 'button', class: 'v-btn small danger', text: 'Clear Webhook', onclick: function () {
+          cfg.webhookUrl = ''; cfg.webhookSecret = ''; whUrl.value = ''; whSecret.value = ''; rpCfgSave(cfg); whStatus.textContent = 'Webhook cleared.'; renderVault();
+        } }) : null
+      ]),
+      whStatus,
+      h('details', { class: 'rp-details' }, [
+        h('summary', { text: 'Webhook JSON Payload Format' }),
+        h('pre', { class: 'rp-pre', text: samplePayload })
+      ]),
+      h('div', { class: 'v-savebar' }, [
+        h('button', { type: 'button', class: 'v-btn primary', text: 'Save Connections', onclick: function () {
+          rpCfgSave(readDraftCfg());
+          if (ref) ref.close();
+          renderVault();
+          toast('Remote connections saved');
+        } })
+      ])
+    ];
+    ref = openSheet('Remote Connections & Relay', nodes, { wide: true });
+  }
+
+  /* ---------- Dispatch Launchpad Modal ---------- */
+  function rpOpenLaunchpad(postId) {
+    var post = state.posts.filter(function (x) { return x.id === postId; })[0];
+    if (!post) { toast('Post not found'); return; }
+    var feeds = rpAllFeeds();
+    var cfg = rpCfgLoad();
+    var ref = null;
+    var relayStatus = h('div', { class: 'v-progress' });
+    var rowsWrap = h('div', { class: 'rp-launch-list' });
+
+    var mediaBox = h('div', { class: 'rp-launch-media' });
+    if (post.blob && post.kind === 'video') {
+      mediaBox.appendChild(h('video', { src: urlFor(post, 'full'), controls: true, playsinline: true, preload: 'metadata', poster: post.thumb ? urlFor(post, 'thumb') : null }));
+    } else if (post.blob || post.thumb) {
+      mediaBox.appendChild(h('img', { src: urlFor(post, post.blob ? 'full' : 'thumb'), alt: '' }));
+    } else if (post.mediaUrl) {
+      mediaBox.appendChild(h('div', { class: 'v-linkref' }, ['Link post · ', h('a', { href: post.mediaUrl, target: '_blank', rel: 'noopener noreferrer', text: post.mediaUrl })]));
+    } else {
+      mediaBox.appendChild(h('div', { class: 'v-linkref', text: 'Text-only post (no media attached)' }));
+    }
+
+    var shareBtn = (navigator.share) ? h('button', { type: 'button', class: 'v-btn small', text: 'Native Share', onclick: function () {
+      var data = { title: post.title || '', text: [post.caption, post.tags].filter(Boolean).join('\n\n') };
+      if (post.mediaUrl) data.url = post.mediaUrl;
+      if (post.blob && navigator.canShare) {
+        try {
+          var f = new File([post.blob], post.fileName || (post.kind === 'video' ? 'clip.mp4' : 'photo.jpg'), { type: post.mime || post.blob.type || 'application/octet-stream' });
+          if (navigator.canShare({ files: [f] })) data.files = [f];
+        } catch (e) {}
+      }
+      navigator.share(data).catch(function () {});
+    } }) : null;
+
+    var topActions = h('div', { class: 'v-detail-actions' }, [
+      post.blob ? h('button', { type: 'button', class: 'v-btn small primary', text: 'Download Media', onclick: function () { downloadBlob(post.blob, post.fileName || (post.title || 'post')); } }) : null,
+      shareBtn,
+      h('button', { type: 'button', class: 'v-btn small', text: 'Copy Title', onclick: function () { copyText(post.title, 'Title'); } }),
+      h('button', { type: 'button', class: 'v-btn small', text: 'Copy Caption', onclick: function () { copyText(post.caption, 'Caption'); } }),
+      h('button', { type: 'button', class: 'v-btn small', text: 'Edit Draft', onclick: function () {
+        if (ref) ref.close();
+        rpDraft = rpClonePostToDraft(post, false);
+        rpView.composerOpen = true;
+        renderVault();
+      } })
+    ]);
+
+    var relayBar = h('div', { class: 'rp-relay-bar' }, cfg.webhookUrl ? [
+      h('div', { class: 'rp-relay-head' }, [
+        h('b', { text: 'Remote Webhook Relay Connected' }),
+        h('span', { class: 'rp-relay-url', text: cfg.webhookUrl })
+      ]),
+      h('div', { class: 'v-detail-actions', style: 'margin-bottom:4px' }, [
+        (function () {
+          var b = h('button', { type: 'button', class: 'v-btn small', text: 'Push Draft to Relay' });
+          b.addEventListener('click', function () { rpPushWebhook(post, 'draft', cfg, relayStatus, b); });
+          return b;
+        })(),
+        (function () {
+          var b = h('button', { type: 'button', class: 'v-btn small primary', text: 'Push Post to Relay' });
+          b.addEventListener('click', function () { rpPushWebhook(post, 'post', cfg, relayStatus, b); });
+          return b;
+        })(),
+        h('button', { type: 'button', class: 'v-btn small', text: 'Connections', onclick: function () { if (ref) ref.close(); rpOpenConnections(); } })
+      ]),
+      relayStatus
+    ] : [
+      h('div', { class: 'rp-relay-head' }, [
+        h('span', { class: 'v-note', text: 'Using 1-Click Launchpad. Want direct Telegram Bot or Webhook / Cloud Run auto-posting?' }),
+        h('button', { type: 'button', class: 'v-btn small', text: 'Configure Remote Relay', onclick: function () { if (ref) ref.close(); rpOpenConnections(); } })
+      ])
+    ]);
+
+    var warnBanner = null;
+    var hasPublic = (post.targets || []).some(function (id) { var f = rpFeedById(id, feeds); return f && f.publicFeed; });
+    if (post.face === 'visible' && hasPublic) {
+      warnBanner = h('div', { class: 'rp-warn', text: 'Face Visible warning: one or more public feeds are targeted below. Double-check before publishing publicly.' });
+    }
+
+    function drawRows() {
+      var fresh = state.posts.filter(function (x) { return x.id === postId; })[0] || post;
+      post = fresh;
+      rowsWrap.textContent = '';
+      var ids = post.targets || [];
+      if (!ids.length) {
+        rowsWrap.appendChild(h('div', { class: 'v-empty' }, [h('b', { text: 'No target feeds selected' }), 'Edit this draft and pick one or more feeds from your Public Hub.']));
+        return;
+      }
+      ids.forEach(function (id) {
+        var feed = rpFeedById(id, feeds);
+        if (!feed) return;
+        var pkt = rpBuildPacket(post, feed);
+        var fs = (post.feedStatus && post.feedStatus[id]) || { state: 'pending' };
+        var modeLabel = feed.id === 'x' ? 'Pre-filled Composer' : ((feed.id === 'telegramlounge' || feed.id === 'telegram') && cfg.tgToken ? 'Direct Bot API Ready' : (feed.mode === 'hub' ? 'Link Hub' : 'Creator Studio'));
+        var statusLabel = fs.state === 'posted' ? ('Posted' + (fs.at ? ' · ' + rpFmtDateTime(fs.at) : '')) : (fs.state === 'drafted' ? 'Drafted' : 'Pending');
+
+        var tgBtn = ((feed.id === 'telegramlounge' || feed.id === 'telegram') && cfg.tgToken)
+          ? (function () {
+              var b = h('button', { type: 'button', class: 'v-btn small primary', text: 'Send via Telegram Bot' });
+              b.addEventListener('click', function () {
+                rpSendTelegram(post, feed, cfg, b).then(function () { drawRows(); });
+              });
+              return b;
+            })()
+          : null;
+
+        var openBtn = h('button', { type: 'button', class: 'v-btn small' + (tgBtn ? '' : ' primary'), text: feed.id === 'x' ? 'Open Pre-filled X Post ↗' : 'Copy & Open Upload ↗', onclick: function () {
+          var clip = feed.tagStyle === 'comma' ? (pkt.body || pkt.title) : (pkt.body || pkt.title);
+          if (clip) copyText(clip, feed.platform + ' text');
+          if (pkt.launchUrl) window.open(pkt.launchUrl, '_blank', 'noopener,noreferrer');
+        } });
+
+        var draftBtn = h('button', { type: 'button', class: 'v-btn small' + (fs.state === 'drafted' ? ' rp-on-draft' : ''), text: fs.state === 'drafted' ? 'Drafted ✓' : 'Mark Drafted', onclick: function () {
+          rpSetFeedState(post.id, id, fs.state === 'drafted' ? 'pending' : 'drafted').then(drawRows);
+        } });
+        var postedBtn = h('button', { type: 'button', class: 'v-btn small' + (fs.state === 'posted' ? ' rp-on-posted' : ''), text: fs.state === 'posted' ? 'Posted ✓' : 'Mark Posted', onclick: function () {
+          var next = fs.state === 'posted' ? 'pending' : 'posted';
+          rpSetFeedState(post.id, id, next).then(function () {
+            if (next === 'posted') toast(feed.platform + ' marked Posted · Status & Insights synced');
+            drawRows();
+          });
+        } });
+
+        var previewLines = [];
+        if (pkt.title && feed.tagStyle === 'comma') previewLines.push(h('div', { class: 'rp-pv-line' }, [h('b', { text: 'Title: ' }), pkt.title]));
+        if (pkt.body) previewLines.push(h('div', { class: 'rp-pv-body', text: pkt.body }));
+        if (pkt.tags && feed.tagStyle === 'comma') previewLines.push(h('div', { class: 'rp-pv-line' }, [h('b', { text: 'Tags: ' }), pkt.tags]));
+        if (feed.maxChars > 0) previewLines.push(h('div', { class: 'rp-char' + (pkt.overLimit ? ' over' : ''), text: pkt.charCount + ' / ' + feed.maxChars + ' chars' + (pkt.overLimit ? ' (over limit — trim in Edit)' : '') }));
+
+        rowsWrap.appendChild(h('div', { class: 'rp-lrow rp-st-' + fs.state }, [
+          h('div', { class: 'rp-lrow-head' }, [
+            h('div', { class: 'rp-lrow-id' }, [
+              h('b', { text: feed.platform }),
+              feed.handle ? h('span', { class: 'rp-lrow-handle', text: feed.handle }) : null,
+              h('span', { class: 'rp-mode-pill', text: modeLabel })
+            ]),
+            h('span', { class: 'rp-fstat rp-fstat-' + fs.state, text: statusLabel })
+          ]),
+          h('div', { class: 'rp-lrow-hint', text: feed.hint }),
+          previewLines.length ? h('div', { class: 'rp-pv' }, previewLines) : null,
+          h('div', { class: 'rp-lrow-actions' }, [
+            tgBtn,
+            openBtn,
+            feed.tagStyle === 'comma' && pkt.title ? h('button', { type: 'button', class: 'v-btn small', text: 'Copy Title', onclick: function () { copyText(pkt.title, feed.platform + ' title'); } }) : null,
+            pkt.tags ? h('button', { type: 'button', class: 'v-btn small', text: 'Copy Tags', onclick: function () { copyText(pkt.tags, feed.platform + ' tags'); } }) : null,
+            feed.profileUrl && feed.profileUrl !== feed.uploadUrl ? h('a', { class: 'v-btn small rp-alink', href: feed.profileUrl, target: '_blank', rel: 'noopener noreferrer', text: 'Profile ↗' }) : null,
+            draftBtn,
+            postedBtn
+          ])
+        ]));
+      });
+    }
+    drawRows();
+
+    var nodes = [mediaBox, warnBanner, topActions, relayBar, h('div', { class: 'v-label', style: 'margin:12px 0 8px', text: 'Target Feeds (' + (post.targets || []).length + ')' }), rowsWrap];
+    ref = openSheet('Dispatch Launchpad · ' + (post.title || 'Post'), nodes, { wide: true });
+  }
+
+  /* ---------- Export / Import Remote Post Queue ---------- */
+  function rpExportQueue() {
+    var out = { format: 'kaidagod_remote_posts', version: 1, exported: new Date().toISOString(), posts: [] };
+    var chain = Promise.resolve();
+    state.posts.forEach(function (p) {
+      chain = chain.then(function () {
+        var rec = {};
+        Object.keys(p).forEach(function (k) { if (k !== 'blob' && k !== 'thumb') rec[k] = p[k]; });
+        if (p.thumb) return blobToDataURL(p.thumb).then(function (d) { rec.thumbData = d; out.posts.push(rec); });
+        out.posts.push(rec);
+      });
+    });
+    chain.then(function () {
+      downloadBlob(new Blob([JSON.stringify(out, null, 2)], { type: 'application/json' }), 'remote-posts-' + stamp() + '.json');
+      toast('Remote Post queue exported');
+    });
+  }
+  function rpImportQueue(file) {
+    file.text().then(function (txt) {
+      var d = JSON.parse(txt);
+      if (!d || d.format !== 'kaidagod_remote_posts' || !Array.isArray(d.posts)) throw new Error('Not a Remote Post queue export file.');
+      var incoming = d.posts.filter(function (p) { return p && p.id; }).map(function (r) {
+        var p = {};
+        Object.keys(r).forEach(function (k) { if (k !== 'thumbData') p[k] = r[k]; });
+        p.thumb = r.thumbData ? dataURLToBlob(r.thumbData) : null;
+        p.blob = null;
+        return p;
+      });
+      return tx('posts', 'readwrite', function (t) { incoming.forEach(function (p) { t.objectStore('posts').put(p); }); })
+        .then(loadAll)
+        .then(function () { renderVault(); toast('Imported ' + incoming.length + (incoming.length === 1 ? ' post' : ' posts')); });
+    }).catch(function (e) { toast('Import failed: ' + (e && e.message || e)); });
+  }
+
+  /* ---------- Render Remote Post Tab ---------- */
+  function renderPostTab(root) {
+    rpClearTempUrls();
+    var d = rpEnsureDraft();
+    var feeds = rpAllFeeds();
+    var cfg = rpCfgLoad();
+    root.appendChild(vaultRevealActiveTab(vaultTopBar('post')));
+
+    var draftsN = state.posts.filter(function (p) { return p.status === 'Draft'; }).length;
+    var queuedN = state.posts.filter(function (p) { return p.status === 'Queued'; }).length;
+    var postedN = state.posts.filter(function (p) { return p.status === 'Posted'; }).length;
+    var connCount = (cfg.tgToken ? 1 : 0) + (cfg.webhookUrl ? 1 : 0);
+
+    var stats = h('div', { class: 'v-stats rp-stats' }, [
+      stat(state.posts.length, 'Total Posts'),
+      stat(draftsN, 'Drafts'),
+      stat(queuedN, 'Queued / Ready', true),
+      stat(postedN, 'Posted'),
+      stat(connCount ? (connCount + ' Live') : 'Launchpad', 'Remote Relay')
+    ]);
+
+    var importInput = h('input', { type: 'file', accept: 'application/json,.json', style: 'display:none' });
+    importInput.addEventListener('change', function () { if (importInput.files && importInput.files[0]) rpImportQueue(importInput.files[0]); importInput.value = ''; });
+
+    var headerActions = h('div', { class: 'v-actions' }, [
+      h('button', { type: 'button', class: 'v-btn small primary', text: '+ New Draft', onclick: function () { rpDraft = rpEmptyDraft(); rpView.composerOpen = true; renderVault(); } }),
+      h('button', { type: 'button', class: 'v-btn small', text: 'From Catalog', onclick: rpOpenCatalogPicker }),
+      h('button', { type: 'button', class: 'v-btn small', text: connCount ? ('Connections (' + connCount + ')') : 'Remote Connections', onclick: rpOpenConnections }),
+      h('button', { type: 'button', class: 'v-btn small', text: 'Export', onclick: rpExportQueue }),
+      h('button', { type: 'button', class: 'v-btn small', text: 'Import', onclick: function () { importInput.click(); } }),
+      importInput
+    ]);
+
+    /* ---- Composer Panel ---- */
+    var composerBody = h('div', { class: 'rp-comp-body', hidden: !rpView.composerOpen });
+    var toggleBtn = h('button', { type: 'button', class: 'v-btn small', text: rpView.composerOpen ? 'Collapse' : 'Expand Composer', onclick: function () {
+      rpView.composerOpen = !rpView.composerOpen;
+      composerBody.hidden = !rpView.composerOpen;
+      toggleBtn.textContent = rpView.composerOpen ? 'Collapse' : 'Expand Composer';
+    } });
+
+    // Media upload zone
+    var fileIn = h('input', { type: 'file', accept: 'image/*,video/*', style: 'display:none' });
+    var mediaPrev = h('div', { class: 'rp-media-prev' });
+    function paintMediaPrev() {
+      mediaPrev.textContent = '';
+      if (d.blob) {
+        var u = rpTempUrl(d.thumb || d.blob);
+        var visual = d.kind === 'video' && !d.thumb
+          ? h('div', { class: 'rp-media-ph', text: '▶ VIDEO' })
+          : h('img', { src: u, alt: '' });
+        var infoLines = [
+          h('b', { text: d.fileName || (d.kind === 'video' ? 'Video Clip' : 'Photo') }),
+          h('div', { class: 'rp-media-meta', text: [d.kind === 'video' ? 'Video' : 'Photo', d.size ? fmtBytes(d.size) : '', d.duration ? rpFmtDuration(d.duration) : ''].filter(Boolean).join(' · ') })
+        ];
+        if (d.duration > 0) {
+          var durHint = d.duration >= 300 ? '5+ min monetizable length (xHamster / Pornhub / xVideos)' : (d.duration >= 35 && d.duration <= 65 ? 'Ideal 40–60s RedGifs warm-up length' : 'Short teaser / vertical clip length');
+          infoLines.push(h('div', { class: 'rp-media-tip', text: durHint }));
+        }
+        mediaPrev.appendChild(h('div', { class: 'rp-media-attached' }, [
+          visual,
+          h('div', { class: 'rp-media-info' }, infoLines),
+          h('button', { type: 'button', class: 'v-btn small danger', text: 'Remove', onclick: function () {
+            d.blob = null; d.thumb = null; d.fileName = ''; d.mime = ''; d.size = 0; d.duration = 0; d.kind = d.mediaUrl ? 'link' : 'none'; d.catalogItemId = null;
+            paintMediaPrev();
+          } })
+        ]));
+      }
+    }
+    function attachFile(file) {
+      if (!file) return;
+      d.blob = file;
+      d.fileName = file.name || '';
+      d.mime = file.type || '';
+      d.size = file.size || 0;
+      d.kind = /^video\//.test(file.type) ? 'video' : 'image';
+      d.catalogItemId = null;
+      if (!d.title) d.title = file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ');
+      Promise.all([
+        makeThumb(file).catch(function () { return null; }),
+        d.kind === 'video' ? videoInfo(file).catch(function () { return { duration: 0 }; }) : Promise.resolve({ duration: 0 })
+      ]).then(function (res) {
+        d.thumb = res[0];
+        d.duration = (res[1] && res[1].duration) || 0;
+        if (titleIn && !titleIn.value && d.title) titleIn.value = d.title;
+        paintMediaPrev();
+        toast('Media attached to post');
+      });
+    }
+    fileIn.addEventListener('change', function () { if (fileIn.files && fileIn.files[0]) attachFile(fileIn.files[0]); fileIn.value = ''; });
+    var drop = h('div', { class: 'v-drop rp-drop' }, [
+      h('p', { text: 'Upload a photo or video clip here, or pull one straight from your Catalog & Archive.' }),
+      h('div', { class: 'v-actions', style: 'justify-content:center' }, [
+        h('button', { type: 'button', class: 'v-btn small primary', text: 'Upload Photo / Video', onclick: function () { fileIn.click(); } }),
+        h('button', { type: 'button', class: 'v-btn small', text: 'Pick from Catalog', onclick: rpOpenCatalogPicker })
+      ]),
+      fileIn
+    ]);
+    drop.addEventListener('dragover', function (e) { e.preventDefault(); drop.classList.add('over'); });
+    drop.addEventListener('dragleave', function () { drop.classList.remove('over'); });
+    drop.addEventListener('drop', function (e) { e.preventDefault(); drop.classList.remove('over'); if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]) attachFile(e.dataTransfer.files[0]); });
+    paintMediaPrev();
+
+    // Form fields
+    var titleIn = textInput(d.title, 'Post / Video title (used for xHamster, Pornhub, xVideos, Patreon…)');
+    var captionIn = textarea(d.caption, 'Write your post caption or description…');
+    var tagsIn = textInput(d.tags, 'thong, pantyboy, ebony, locsdown, bootyout');
+    var mediaUrlIn = textInput(d.mediaUrl, 'Optional link (e.g. RedGifs teaser URL or clip link)', 'url');
+    var schedIn = h('input', { type: 'datetime-local', class: 'st-in', value: d.scheduledFor || '' });
+    var promoCheck = h('input', { type: 'checkbox', checked: !!d.appendCrossPromo });
+    var xCounter = h('div', { class: 'rp-xcount' });
+    var guardBox = h('div', { class: 'rp-guards' });
+    var overridesBox = h('div', { class: 'rp-overrides' });
+
+    function refreshLiveHints() {
+      var xFeed = rpFeedById('x', feeds);
+      if (xFeed) {
+        var xp = rpBuildPacket(d, xFeed);
+        xCounter.textContent = 'X preview length: ' + xp.charCount + ' / 280 chars' + (xp.overLimit ? ' (over limit)' : '');
+        xCounter.className = 'rp-xcount' + (xp.overLimit ? ' over' : '');
+      }
+      guardBox.textContent = '';
+      var hasPublic = (d.targets || []).some(function (id) { var f = rpFeedById(id, feeds); return f && f.publicFeed; });
+      if (d.face === 'visible' && hasPublic) {
+        guardBox.appendChild(h('div', { class: 'rp-warn', text: 'Face Visible guardrail: public feeds are selected. Switch to "Fan & VIP" or keep faceless for public posts.' }));
+      }
+      if (d.toy && (d.targets || []).indexOf('x') >= 0) {
+        guardBox.appendChild(h('div', { class: 'rp-tip', text: TOY_NOTE }));
+      }
+    }
+
+    titleIn.addEventListener('input', function () { d.title = titleIn.value; refreshLiveHints(); });
+    captionIn.addEventListener('input', function () { d.caption = captionIn.value; refreshLiveHints(); });
+    tagsIn.addEventListener('input', function () { d.tags = tagsIn.value; refreshLiveHints(); });
+    mediaUrlIn.addEventListener('input', function () { d.mediaUrl = mediaUrlIn.value; if (!d.blob) d.kind = d.mediaUrl.trim() ? 'link' : 'none'; refreshLiveHints(); });
+    schedIn.addEventListener('input', function () { d.scheduledFor = schedIn.value; });
+    promoCheck.addEventListener('change', function () { d.appendCrossPromo = !!promoCheck.checked; refreshLiveHints(); });
+
+    var faceSeg = segmented([
+      { value: 'faceless', label: 'Faceless (Public-Safe)', tone: 'safe' },
+      { value: 'visible', label: 'Face Visible (Private/VIP)', tone: 'visible' }
+    ], d.face || 'faceless', function (v) { d.face = v; refreshLiveHints(); }, 'face');
+    var toySeg = segmented([
+      { value: 'no', label: 'No Toy' },
+      { value: 'yes', label: 'With Toy' }
+    ], d.toy ? 'yes' : 'no', function (v) { d.toy = v === 'yes'; refreshLiveHints(); });
+
+    // Target feeds selector (all 22 Public Hub feeds + custom profiles, grouped)
+    var targetsWrap = h('div', { class: 'rp-targets' });
+    var selCountEl = h('span', { class: 'rp-selcount' });
+    function paintOverrides() {
+      overridesBox.textContent = '';
+      if (!(d.targets || []).length) return;
+      var det = h('details', { class: 'rp-details' }, [
+        h('summary', { text: 'Per-Feed Custom Overrides (' + d.targets.length + ' selected · optional)' })
+      ]);
+      var grid = h('div', { class: 'rp-ov-grid' });
+      d.targets.forEach(function (id) {
+        var f = rpFeedById(id, feeds);
+        if (!f) return;
+        var ov = (d.overrides && d.overrides[id]) || {};
+        var ovCap = h('textarea', { class: 'st-in rp-ov-ta', rows: '2', placeholder: 'Custom caption for ' + f.platform + ' (leave blank to use master caption)' });
+        ovCap.value = ov.caption || '';
+        ovCap.addEventListener('input', function () {
+          if (!d.overrides) d.overrides = {};
+          if (!d.overrides[id]) d.overrides[id] = {};
+          d.overrides[id].caption = ovCap.value;
+          refreshLiveHints();
+        });
+        var ovTitle = h('input', { type: 'text', class: 'st-in', placeholder: 'Custom title for ' + f.platform + ' (optional)', value: ov.title || '' });
+        ovTitle.addEventListener('input', function () {
+          if (!d.overrides) d.overrides = {};
+          if (!d.overrides[id]) d.overrides[id] = {};
+          d.overrides[id].title = ovTitle.value;
+        });
+        grid.appendChild(h('div', { class: 'rp-ov-card' }, [
+          h('div', { class: 'rp-ov-head' }, [h('b', { text: f.platform }), h('span', { text: f.handle || f.category })]),
+          f.tagStyle === 'comma' ? ovTitle : null,
+          ovCap
+        ]));
+      });
+      det.appendChild(grid);
+      overridesBox.appendChild(det);
+    }
+    function paintTargets() {
+      targetsWrap.textContent = '';
+      selCountEl.textContent = (d.targets || []).length + ' of ' + feeds.length + ' feeds selected';
+      var groups = {};
+      feeds.forEach(function (f) {
+        var cat = f.category || 'Custom';
+        if (!groups[cat]) groups[cat] = [];
+        groups[cat].push(f);
+      });
+      var cats = RP_CAT_ORDER.filter(function (c) { return groups[c] && groups[c].length; });
+      Object.keys(groups).forEach(function (c) { if (cats.indexOf(c) < 0) cats.push(c); });
+      cats.forEach(function (cat) {
+        var chips = h('div', { class: 'v-chips' });
+        groups[cat].forEach(function (f) {
+          var on = (d.targets || []).indexOf(f.id) >= 0;
+          var badge = f.id === 'x' ? ' ✦' : ((f.id === 'telegramlounge' || f.id === 'telegram') && cfg.tgToken ? ' ⚡' : '');
+          chips.appendChild(h('button', { type: 'button', class: 'v-chip rp-fchip' + (on ? ' on' : ''), title: f.hint, text: f.platform + badge, onclick: function () {
+            var idx = d.targets.indexOf(f.id);
+            if (idx >= 0) d.targets.splice(idx, 1); else d.targets.push(f.id);
+            paintTargets();
+            paintOverrides();
+            refreshLiveHints();
+          } }));
+        });
+        targetsWrap.appendChild(h('div', { class: 'rp-tgroup' }, [
+          h('div', { class: 'rp-tgroup-lbl', text: cat }),
+          chips
+        ]));
+      });
+    }
+    var presetRow = h('div', { class: 'v-frow rp-presets' }, [h('span', { class: 'v-flabel', text: 'Presets' })].concat(
+      RP_PRESETS.map(function (pr) {
+        return h('button', { type: 'button', class: 'v-chip', text: pr.label, onclick: function () {
+          d.targets = pr.ids.filter(function (id) { return !!rpFeedById(id, feeds); });
+          paintTargets(); paintOverrides(); refreshLiveHints();
+        } });
+      }),
+      [
+        h('button', { type: 'button', class: 'v-chip', text: 'All ' + feeds.length, onclick: function () { d.targets = feeds.map(function (f) { return f.id; }); paintTargets(); paintOverrides(); refreshLiveHints(); } }),
+        h('button', { type: 'button', class: 'v-chip manage', text: 'Clear', onclick: function () { d.targets = []; paintTargets(); paintOverrides(); refreshLiveHints(); } })
+      ]
+    ));
+    paintTargets();
+    paintOverrides();
+    refreshLiveHints();
+
+    composerBody.appendChild(drop);
+    composerBody.appendChild(mediaPrev);
+    composerBody.appendChild(h('div', { class: 'v-row2' }, [
+      field('Title / Video Title', titleIn),
+      field('Media or Teaser Link (Optional)', mediaUrlIn)
+    ]));
+    composerBody.appendChild(field('Caption / Description', captionIn));
+    composerBody.appendChild(h('div', { class: 'rp-cap-bar' }, [
+      h('label', { class: 'rp-check' }, [promoCheck, h('span', { text: 'Append RedGifs + AllMyLinks cross-promo' })]),
+      xCounter
+    ]));
+    composerBody.appendChild(h('div', { class: 'v-row2' }, [
+      field('Tags / Hashtags (comma separated)', tagsIn),
+      field('Target Schedule (Optional)', schedIn)
+    ]));
+    composerBody.appendChild(h('div', { class: 'v-row2' }, [
+      field('Face Visibility', faceSeg),
+      field('Toy Included', toySeg)
+    ]));
+    composerBody.appendChild(guardBox);
+    composerBody.appendChild(h('div', { class: 'rp-targets-head' }, [
+      h('span', { class: 'v-label', text: 'Target Feeds (from Public Hub)' }),
+      selCountEl
+    ]));
+    composerBody.appendChild(presetRow);
+    composerBody.appendChild(targetsWrap);
+    composerBody.appendChild(overridesBox);
+    composerBody.appendChild(h('div', { class: 'rp-comp-actions' }, [
+      h('button', { type: 'button', class: 'v-btn', text: 'Save Draft', onclick: function () { rpSaveDraft('Draft', false); } }),
+      h('button', { type: 'button', class: 'v-btn', text: 'Save to Queue', onclick: function () { rpSaveDraft('Queued', false); } }),
+      h('button', { type: 'button', class: 'v-btn primary', text: 'Save & Open Launchpad', onclick: function () { rpSaveDraft(d.status === 'Posted' ? 'Posted' : 'Queued', true); } }),
+      d.id ? h('button', { type: 'button', class: 'v-btn small', text: 'Cancel Edit', onclick: function () { rpDraft = rpEmptyDraft(); renderVault(); } }) : null
+    ]));
+
+    var composer = h('section', { class: 'rp-composer', 'aria-label': 'Post Composer' }, [
+      h('div', { class: 'rp-comp-head' }, [
+        h('div', {}, [
+          h('h3', { text: d.id ? ('Editing: ' + (d.title || 'Draft')) : 'Compose New Post / Draft' }),
+          h('div', { class: 'v-sub', text: 'Write once, tailor per platform, then launch uploads or push via Telegram Bot / Webhook' })
+        ]),
+        toggleBtn
+      ]),
+      composerBody
+    ]);
+
+    /* ---- Queue & Drafts List ---- */
+    var search = h('input', { class: 'v-search st-search', type: 'search', placeholder: 'Search drafts, titles, captions, tags, feeds…', value: rpView.q, 'aria-label': 'Search posts' });
+    var filterChips = h('div', { class: 'v-frow st-chips' });
+    var countEl = h('div', { class: 'v-count' });
+    var listEl = h('div', { class: 'rp-queue-list' });
+
+    function drawFilterChips() {
+      filterChips.textContent = '';
+      ['All', 'Draft', 'Queued', 'Posted'].forEach(function (st) {
+        var n = st === 'All' ? state.posts.length : state.posts.filter(function (p) { return p.status === st; }).length;
+        filterChips.appendChild(h('button', { type: 'button', class: 'v-chip' + (rpView.filter === st ? ' on' : ''), text: st + ' (' + n + ')', onclick: function () {
+          rpView.filter = st;
+          drawFilterChips();
+          drawPostList();
+        } }));
+      });
+    }
+    function drawPostList() {
+      listEl.textContent = '';
+      var q = rpView.q.trim().toLowerCase();
+      var shown = state.posts.filter(function (p) {
+        if (rpView.filter !== 'All' && p.status !== rpView.filter) return false;
+        if (!q) return true;
+        var feedNames = (p.targets || []).map(function (id) { var f = rpFeedById(id, feeds); return f ? f.platform : id; }).join(' ');
+        return [p.title, p.caption, p.tags, p.status, feedNames].join(' ').toLowerCase().indexOf(q) >= 0;
+      });
+      countEl.textContent = shown.length + ' of ' + state.posts.length + (state.posts.length === 1 ? ' post' : ' posts');
+      if (!shown.length) {
+        listEl.appendChild(h('div', { class: 'v-empty' }, [
+          h('b', { text: state.posts.length ? 'No posts match this filter' : 'No drafts or queued posts yet' }),
+          state.posts.length ? 'Try another filter or clear the search.' : 'Compose a post above (or tap "From Catalog") and save it as a Draft or open the Launchpad.'
+        ]));
+        return;
+      }
+      shown.forEach(function (p) {
+        var thumb = h('div', { class: 'rp-pthumb' });
+        var t = p.thumb || (p.kind === 'image' ? p.blob : null);
+        if (t) thumb.appendChild(h('img', { src: urlFor(p, p.thumb ? 'thumb' : 'full'), alt: '', loading: 'lazy' }));
+        else thumb.appendChild(h('span', { text: p.kind === 'video' ? '▶' : (p.kind === 'link' ? 'LINK' : 'TEXT') }));
+
+        var targetPills = (p.targets || []).map(function (id) {
+          var f = rpFeedById(id, feeds);
+          var label = f ? f.platform : id;
+          var st = (p.feedStatus && p.feedStatus[id] && p.feedStatus[id].state) || 'pending';
+          var mark = st === 'posted' ? ' ✓' : (st === 'drafted' ? ' · Draft' : '');
+          return h('span', { class: 'v-pill rp-tpill rp-tpill-' + st, text: label + mark });
+        });
+
+        var postedCnt = (p.targets || []).filter(function (id) { return p.feedStatus && p.feedStatus[id] && p.feedStatus[id].state === 'posted'; }).length;
+        var progText = (p.targets || []).length ? (postedCnt + '/' + p.targets.length + ' posted') : 'No feeds selected';
+
+        var delBtn = h('button', { type: 'button', class: 'v-btn small danger', text: 'Delete', onclick: function () {
+          if (delBtn.dataset.confirm !== '1') { delBtn.dataset.confirm = '1'; delBtn.textContent = 'Confirm?'; setTimeout(function () { delBtn.dataset.confirm = ''; delBtn.textContent = 'Delete'; }, 3000); return; }
+          del('posts', p.id).then(function () {
+            dropUrls(p.id);
+            if (rpDraft && rpDraft.id === p.id) rpDraft = rpEmptyDraft();
+            return loadAll();
+          }).then(function () { renderVault(); toast('Post deleted'); });
+        } });
+
+        listEl.appendChild(h('article', { class: 'rp-pcard' + (rpDraft && rpDraft.id === p.id ? ' editing' : '') }, [
+          thumb,
+          h('div', { class: 'rp-pbody' }, [
+            h('div', { class: 'rp-phead' }, [
+              h('b', { text: p.title || 'Untitled Post' }),
+              h('span', { class: 'rp-pstatus rp-pstatus-' + (p.status || 'Draft').toLowerCase(), text: p.status || 'Draft' }),
+              h('span', { class: 'v-face ' + (p.face === 'visible' ? 'visible' : 'safe'), text: p.face === 'visible' ? 'Face Visible' : 'Faceless' })
+            ]),
+            p.caption ? h('div', { class: 'rp-pcap', text: p.caption }) : null,
+            h('div', { class: 'rp-pmeta', text: [progText, p.scheduledFor ? ('Target: ' + rpFmtDateTime(p.scheduledFor)) : '', p.updated ? ('Updated ' + rpFmtDateTime(p.updated)) : ''].filter(Boolean).join(' · ') }),
+            targetPills.length ? h('div', { class: 'v-pills' }, targetPills) : null,
+            h('div', { class: 'rp-pactions' }, [
+              h('button', { type: 'button', class: 'v-btn small primary', text: 'Launch & Post', onclick: function () { rpOpenLaunchpad(p.id); } }),
+              h('button', { type: 'button', class: 'v-btn small', text: 'Edit', onclick: function () { rpDraft = rpClonePostToDraft(p, false); rpView.composerOpen = true; renderVault(); root.scrollTop = 0; } }),
+              h('button', { type: 'button', class: 'v-btn small', text: 'Duplicate', onclick: function () { rpDraft = rpClonePostToDraft(p, true); rpView.composerOpen = true; renderVault(); root.scrollTop = 0; toast('Duplicated into composer'); } }),
+              delBtn
+            ])
+          ])
+        ]));
+      });
+    }
+    search.addEventListener('input', function () { rpView.q = search.value; drawPostList(); });
+    drawFilterChips();
+    drawPostList();
+
+    /* ---- Quick Direct Feed Launchpad (all 22 Public Hub feeds always 1 tap away) ---- */
+    var quickFeeds = h('details', { class: 'rp-details rp-quickfeeds' }, [
+      h('summary', { text: 'Direct Upload & Studio Links · All ' + feeds.length + ' Public Hub Feeds' }),
+      h('div', { class: 'rp-qf-grid' }, feeds.map(function (f) {
+        return h('div', { class: 'rp-qf-card' }, [
+          h('div', { class: 'rp-qf-top' }, [
+            h('b', { text: f.platform }),
+            h('span', { class: 'rp-qf-cat', text: f.category })
+          ]),
+          h('div', { class: 'rp-qf-handle', text: f.handle || '—' }),
+          h('div', { class: 'rp-qf-hint', text: f.hint }),
+          h('div', { class: 'rp-qf-links' }, [
+            f.uploadUrl ? h('a', { class: 'v-btn small primary rp-alink', href: f.uploadUrl, target: '_blank', rel: 'noopener noreferrer', text: f.mode === 'hub' ? 'Open Hub ↗' : 'Upload / Post ↗' }) : null,
+            f.profileUrl && f.profileUrl !== f.uploadUrl ? h('a', { class: 'v-btn small rp-alink', href: f.profileUrl, target: '_blank', rel: 'noopener noreferrer', text: 'Profile ↗' }) : null
+          ])
+        ]);
+      }))
+    ]);
+
+    root.appendChild(h('main', { class: 'v-main rp-main' }, [
+      h('div', { class: 'v-h1' }, [
+        h('div', {}, [
+          h('h2', { text: 'Remote Post' }),
+          h('div', { class: 'v-sub', text: 'Upload, draft, queue & dispatch to all ' + feeds.length + ' Public Hub feeds · Private' })
+        ]),
+        headerActions
+      ]),
+      stats,
+      composer,
+      h('section', { class: 'rp-queue-sec', 'aria-label': 'Drafts and Queue' }, [
+        h('div', { class: 'rp-queue-head' }, [
+          h('h3', { text: 'Drafts, Queue & Post History' }),
+          search
+        ]),
+        filterChips,
+        countEl,
+        listEl
+      ]),
+      quickFeeds,
+      h('p', { class: 'v-note', style: 'margin-top:16px', text: 'Private · drafts & uploaded media stay in this browser (IndexedDB). Marking a feed Posted automatically updates its Last Posted date in Status & Insights.' })
+    ]));
   }
 
   /* ---------- entry points ---------- */
