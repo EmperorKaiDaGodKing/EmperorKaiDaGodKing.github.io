@@ -1441,6 +1441,7 @@
     if (state.vaultTab === 'status') { renderStatusTab(root); root.scrollTop = scrollY; return; }
     if (state.vaultTab === 'wheel') { renderWheelTab(root); root.scrollTop = scrollY; return; }
     if (state.vaultTab === 'post') { renderPostTab(root); root.scrollTop = scrollY; return; }
+    if (state.vaultTab === 'ideas') { renderIdeasTab(root); root.scrollTop = scrollY; return; }
     if (state.vaultTab === 'drive') { renderDriveTab(root); root.scrollTop = scrollY; return; }
     root.appendChild(vaultRevealActiveTab(vaultTopBar('catalog')));
 
@@ -1511,6 +1512,7 @@
         tab('status', 'Status & Insights'),
         tab('wheel', '365 Wheel'),
         tab('post', 'Remote Post'),
+        tab('ideas', 'Post Ideas'),
         tab('drive', 'Drive Cloud')
       ]),
       h('button', { type: 'button', class: 'v-lockbtn', onclick: lock, text: 'Hide / Lock' })
@@ -3934,7 +3936,8 @@
         items: [],
         posts: [],
         statusTracker: stLoad(),
-        wheel365: w365Load()
+        wheel365: w365Load(),
+        postIdeas: piLoad()
       };
       var chain = Promise.resolve();
       state.items.forEach(function (it, i) {
@@ -4025,6 +4028,10 @@
         if (data.wheel365 && Array.isArray(data.wheel365.hist)) {
           var curW = w365Load();
           if ((data.wheel365.total || 0) >= (curW.total || 0)) w365Save(data.wheel365);
+        }
+        if (data.postIdeas && data.postIdeas.feeds) {
+          var curPi = piLoad();
+          if ((data.postIdeas.updated || 0) >= (curPi.updated || 0)) piSave(data.postIdeas, false);
         }
         return loadAll().then(function () { return { addedI: addedI, updatedI: updatedI, addedP: addedP, updatedP: updatedP, albums: newAlbums.length }; });
       });
@@ -4629,6 +4636,847 @@
       boostSection,
       syncSection,
       browserSection
+    ]));
+  }
+
+  /* ---------- Post Ideas & Playbook tab (tailored to all 22 Public Hub links + live Vault radar) ---------- */
+  var PI_KEY = 'kaidagod_vault_playbook_v1';
+  var PI_PLAYBOOK = {
+    x: {
+      path: 'x.com > Community',
+      cadence: 'Daily · 1–3 drops/day',
+      bestFormat: '15–30s teaser loops, mirror fit-check photos, quick polls · keep faceless on public',
+      tags: 'malethong, pantyboy, ebony, blackmalebooty, boysinthongs, menslingerie, locsdown',
+      spaces: [
+        { name: 'Male Thongers', url: 'https://x.com/i/communities/explore?q=Male%20Thongers' },
+        { name: 'Brown and Black Men', url: 'https://x.com/i/communities/explore?q=Brown%20and%20Black%20Men' },
+        { name: 'Lingerie Males', url: 'https://x.com/i/communities/explore?q=Lingerie%20Males' },
+        { name: 'Gay Porn 🏳️‍🌈🇰🇭', url: 'https://x.com/i/communities/explore?q=Gay%20Porn' },
+        { name: 'Gay Twitter', url: 'https://x.com/i/communities/explore?q=Gay%20Twitter' },
+        { name: 'Femboy NSFW', url: 'https://x.com/i/communities/explore?q=Femboy%20NSFW' }
+      ],
+      ideas: [
+        'Post a 2-option thong poll in Male Thongers ("Lace vs Satin tonight?") with a cropped fit-check teaser',
+        'Drop a 15–25s RedGifs warm-up preview in Brown and Black Men + Lingerie Males with your AllMyLinks reply',
+        'Spin the 365 Wheel and post "Wheel picked pair #__ today" as a daily recurring series',
+        'Route faceless toy-only clips straight into Gay Porn 🏳️‍🌈🇰🇭, Gay Twitter, or Femboy NSFW'
+      ]
+    },
+    redgifs: {
+      path: 'redgifs.com > Niches & Tags',
+      cadence: '3–5 warm-up loops/week',
+      bestFormat: '40–60s vertical or square silent/ambient loops · faceless · funnel to full 5+ min clips',
+      tags: 'male thong, black male booty, pantyboy, ebony, lingerie, gay, ass, booty bounce, locs',
+      spaces: [
+        { name: 'Male Thong' },
+        { name: 'Black Male Booty' },
+        { name: 'Pantyboy' },
+        { name: 'Mens Lingerie' },
+        { name: 'Ebony Gay' },
+        { name: 'Warm-Up Loops' }
+      ],
+      ideas: [
+        'Finish certification click & upload the 6 Batch 1 warm-up teasers (40–60s each)',
+        'Film slow 360° mirror turns highlighting lace/mesh & side-tie g-string cuts',
+        'Create swatch-to-on-body quick-cut loops ("From the 144 swatch wall → on me")',
+        'Embed every new RedGifs loop straight onto Thong Forum & X for double reach'
+      ]
+    },
+    xhamster: {
+      path: 'xhamster.com > Categories & Tags',
+      cadence: '1–2 full clips/week',
+      bestFormat: '5+ min monetizable full clips · clean audio (no copyrighted music) · avoid flagged keywords',
+      tags: 'gay, ebony, solo male, lingerie, thong, underwear, big ass, amateur, booty, black',
+      spaces: [
+        { name: 'Gay > Ebony' },
+        { name: 'Gay > Solo Male' },
+        { name: 'Gay > Lingerie' },
+        { name: 'Gay > Big Ass' },
+        { name: 'Underwear / Thong Fetish' },
+        { name: 'Toy Play (Solo)' }
+      ],
+      ideas: [
+        'Shoot a 6–10 min "3-Pair Thong Try-On Haul" (Solid → Print → Lace/Mesh) to hit 5+ min monetization easily',
+        'Slow strip-down from loungewear into a bright neon or satin thong with mirror + rear angles',
+        'Long-form toy-play solo session (faceless) with clear chapter-style pacing',
+        'Pin RedGifs warm-ups + AllMyLinks in every video description to cross-pollinate subscribers'
+      ]
+    },
+    pornhub: {
+      path: 'pornhub.com > Model Categories & Tags',
+      cadence: '1–2 full clips/week',
+      bestFormat: '5+ min verified model videos · custom high-contrast thumbnail · clean title & tags',
+      tags: 'gay, ebony, solo male, verified amateurs, big ass, lingerie, thong, black male booty, underwear',
+      spaces: [
+        { name: 'Gay > Ebony' },
+        { name: 'Gay > Solo Male' },
+        { name: 'Verified Amateurs' },
+        { name: 'Gay > Big Ass' },
+        { name: 'Lingerie & Thong' },
+        { name: 'Fetish / Underwear' }
+      ],
+      ideas: [
+        'Launch a numbered "144 Thong Collection Try-On" episode series (5+ min each) to drive repeat subscribers',
+        'Use bold lighting (gold/purple/neon backlight) thumbnails so your model page stands out in search',
+        'Post themed color nights from the 365 Wheel ("All Pink Lace Night", "Metallic Gold Thong Session")',
+        'Drop a 30s vertical trailer on FikFap/X linking directly to the full Pornhub scene'
+      ]
+    },
+    xvideos: {
+      path: 'xvideos.com > Channel (sekai_ichi) & Tags',
+      cadence: '1–2 channel uploads/week',
+      bestFormat: '5+ min full clips grouped into cut/color playlists · avoid flagged title terms',
+      tags: 'gay, ebony, black, male thong, underwear, solo male, big ass, amateur, lingerie',
+      spaces: [
+        { name: 'Channel: sekai_ichi' },
+        { name: 'Gay > Black / Ebony' },
+        { name: 'Male Underwear / Thong' },
+        { name: 'Solo Male > Big Ass' },
+        { name: 'Amateur Lingerie' }
+      ],
+      ideas: [
+        'Upload full 5+ min uncut versions of your best-performing RedGifs warm-up loops',
+        'Organize channel uploads into themed playlists: Lace & Mesh, Satin/Metallic, Prints, Toy Sets',
+        'Test slightly shorter curiosity titles ("Locs Down, Gold Satin Thong Fit Check — Full 7m")',
+        'Cross-link your RedGifs & AllMyLinks in the channel bio and descriptions'
+      ]
+    },
+    faphouse: {
+      path: 'faphouse.com > Gay Model Studio',
+      cadence: 'Weekly paid scene + free trailer',
+      bestFormat: 'Premium 6–15 min paid clips + 30–45s free trailer preview · bundle packs',
+      tags: 'gay, ebony, thong, underwear fetish, solo male, big ass, lingerie, black male booty',
+      spaces: [
+        { name: 'Gay Models > Ebony' },
+        { name: 'Underwear / Thong Fetish' },
+        { name: 'Paid Full Scenes' },
+        { name: 'Free 30–45s Trailers' },
+        { name: 'Multi-Clip Bundle Packs' }
+      ],
+      ideas: [
+        'Publish the 6 Batch 1 drafts as soon as verification clears so the store opens with a full shelf',
+        'Pair every paid full clip with a punchy 30s free preview trailer that converts browsers into buyers',
+        'Create a discounted "Thong Collector Starter Pack" bundling 3–5 matching color/fabric scenes',
+        'Feature your rarest non-thong cuts (Side-Tie G-String, Cheeky Brief) as premium exclusives'
+      ]
+    },
+    fikfap: {
+      path: 'fikfap.com > Vertical Shorts & Tags',
+      cadence: '3–5 vertical clips/week',
+      bestFormat: '10–30s 9:16 vertical scroll-stoppers · instant visual hook in first 1.5 seconds',
+      tags: 'malethong, ebony, gay, lingerie, booty, pantyboy, bigass, solo',
+      spaces: [
+        { name: '9:16 Vertical Feed' },
+        { name: '#malethong' },
+        { name: '#ebony / #gay' },
+        { name: '#lingerie' },
+        { name: 'Fast Teaser Drops' }
+      ],
+      ideas: [
+        'Start right on the booty-reveal or slow-turn motion in frame 1 (no slow walk-in)',
+        'Repurpose 15s vertical crops of your RedGifs & xHamster shoots for effortless daily reach',
+        'Do quick "Tap to pause your favorite thong" 5-pair flash-cut montages',
+        'Drop a 365 Wheel spin screenshot flash → instant cut to Kai wearing that exact pair'
+      ]
+    },
+    sheer: {
+      path: 'sheer.com > Member Feed & PPV',
+      cadence: '2–3 posts/week',
+      bestFormat: 'Member wall photo sets + locked PPV full clips + interactive fan polls',
+      tags: 'malethong, pantyboy, ebony, lingerie, exclusive, vip',
+      spaces: [
+        { name: 'Membership Wall' },
+        { name: 'PPV Unlockable Clips' },
+        { name: 'Thong-of-the-Week Sets' },
+        { name: 'Member Vote Polls' }
+      ],
+      ideas: [
+        'Run a weekly "Members Pick My Next Pair" poll featuring 4 swatches from your 144-pair wall',
+        'Post 5–8 high-res uncropped mirror photos on the feed + lock the 8-min matching clip as PPV',
+        'Share raw behind-the-scenes lighting/outfit prep clips exclusively for paying subscribers',
+        'Reward active members with early access 48 hours before public xHamster/Pornhub drops'
+      ]
+    },
+    xhamsterlive: {
+      path: 'xhamsterlive.com > Live Cam Room & Tip Menu',
+      cadence: '1–2 live sessions/week',
+      bestFormat: 'Interactive cam shows with clear tip-menu goals & 365 Wheel spins',
+      tags: 'gay, ebony, thong, lingerie, toyshow, solo, booty',
+      spaces: [
+        { name: 'Gay > Ebony Cam' },
+        { name: 'Lingerie / Thong Room' },
+        { name: 'Tip Menu Goals' },
+        { name: '365 Wheel Live Spins' }
+      ],
+      ideas: [
+        'Host a "Spin the 365 Wheel Live" show — tips trigger a live wheel spin and Kai changes into that pair',
+        'Set progressive tip goals: 1) Locs down → 2) Lace thong change → 3) Oil/gloss → 4) Toy finale',
+        'Announce your live time 2 hours early on X and Telegram Lounge to pack the room fast',
+        'Record the best 5–8 min highlight segments to repurpose as VOD clips on xHamster & FapHouse'
+      ]
+    },
+    fancentro: {
+      path: 'fancentro.com > Private Stories & VIP Feed',
+      cadence: '3–4 story clips/week',
+      bestFormat: 'Raw vertical phone clips, intimate private stories, direct DM PPV bundles',
+      tags: 'malethong, ebony, vip, privatestory, pantyboy, custom',
+      spaces: [
+        { name: 'Private Stories' },
+        { name: 'VIP Feed' },
+        { name: 'Direct DM PPV' },
+        { name: 'Custom Requests' }
+      ],
+      ideas: [
+        'Film casual "Get dressed / undressed with me" vertical clips straight into Private Stories',
+        'Offer VIP-only close-up angle sets & toy sessions not posted on public tube sites',
+        'Send a weekend DM PPV bundle ("3 Unseen Lace & Satin Clips") to subscribers',
+        'Share sneak peeks of newly bought thongs right out of the package before official shoots'
+      ]
+    },
+    myclub: {
+      path: 'my.club > Club Wall & Locked Clips',
+      cadence: '2–3 posts/week',
+      bestFormat: 'Free teaser photo + locked 5–10 min clip right beneath it · fit-check carousels',
+      tags: 'malethong, fitcheck, ebony, lingerie, lockedclip',
+      spaces: [
+        { name: 'Club Wall (Free Teasers)' },
+        { name: 'Locked 5–10m Clips' },
+        { name: 'Fit-Check Carousels' },
+        { name: 'AI vs Real Bonus Sets' }
+      ],
+      ideas: [
+        'Pair every free 2-photo teaser post with a locked full video post immediately below it',
+        'Post "AI vs Real" side-by-side styling comparisons exclusive to club members',
+        'Create multi-photo fit-check carousels showing front, side-tie, and rear angles of one standout pair',
+        'Use limited-time unlock promos for older catalog clips sitting in your Ready to Post album'
+      ]
+    },
+    patreon: {
+      path: 'patreon.com > Cali Thonger Studio (TOS-Safe)',
+      cadence: '1–2 studio posts/week',
+      bestFormat: 'Men\'s thong styling guides, fabric/cut breakdowns, AI art experiments (keep Patreon TOS-safe)',
+      tags: 'mens underwear, thong styling, fashion, ai art, collector, lookbook',
+      spaces: [
+        { name: 'Men\'s Thong Styling Guides' },
+        { name: 'Fabric & Cut Reviews' },
+        { name: 'AI vs Real Experiments' },
+        { name: '144-Pair Collection Lookbooks' }
+      ],
+      ideas: [
+        'Publish a "Cut Comparison Guide" (Thong vs G-String vs Side-Tie vs Cheeky Brief) with tasteful editorial shots',
+        'Share monthly AI styling experiments & prompt breakdowns alongside real-fabric inspirations',
+        'Post visual color-family breakdowns using your 144-pair swatch wall & color/print chart',
+        'Run collector polls asking patrons which brands, fabrics, or prints to review next'
+      ]
+    },
+    tiktok: {
+      path: 'tiktok.com > SFW Funnel & Transitions',
+      cadence: '3–5 short SFW clips/week',
+      bestFormat: 'Strict SFW 7–15s transitions, locs-down reveals, fashion/glute fitness · funnel to Linkme/AllMyLinks',
+      tags: 'locs, mensfashion, confidence, ootd, fitness, glowup, aesthetic',
+      spaces: [
+        { name: 'Locs Down Reveals' },
+        { name: 'Men\'s Fashion / Fit Checks' },
+        { name: 'Glute / Gym Routine' },
+        { name: 'Color Swatch Wall (SFW)' }
+      ],
+      ideas: [
+        'Film "Locs up → Locs down" slow-mo lighting transitions (100% SFW, high engagement)',
+        'Show the 144-color fabric swatch wall / organization process as a satisfying collector aesthetic clip',
+        'Post gym/glute pump & confident streetwear fit checks that drive curious viewers to your bio link',
+        'Keep captions playful & strictly TOS-safe so the account never catches a shadowban'
+      ]
+    },
+    snapchat: {
+      path: 'snapchat.com > Public & Private Stories',
+      cadence: 'Daily quick snaps',
+      bestFormat: 'In-the-moment mirror teasers, filming-day BTS, quick polls & Private Story VIP access',
+      tags: 'snap, bts, fitcheck, locs, teaser',
+      spaces: [
+        { name: 'Public Story Teasers' },
+        { name: 'Private Story VIP' },
+        { name: 'Filming Day BTS' },
+        { name: 'Daily Check-In Streaks' }
+      ],
+      ideas: [
+        'Post "Just finished filming a 7-min lace clip — guess the color?" mirror teaser on Public Story',
+        'Drop raw real-time lighting/outfit prep snaps so fans feel like they\'re in the studio with you',
+        'Share a screenshot of your latest 365 Wheel spin before shooting that pair',
+        'Funnel Snapchat viewers to AllMyLinks or Telegram Lounge with a clean link sticker'
+      ]
+    },
+    telegram: {
+      path: 't.me/GodsGiftWorldsCurse > Direct Fan DMs',
+      cadence: 'As needed · VIP & Customs',
+      bestFormat: 'Saved custom video menu, repeat-VIP check-ins, creator promo/collab swaps',
+      tags: 'customs, vip, collab, promo',
+      spaces: [
+        { name: 'Custom Video Menu' },
+        { name: 'Repeat VIP Check-Ins' },
+        { name: 'Creator Promo Swaps' },
+        { name: 'Lounge Invite Funnel' }
+      ],
+      ideas: [
+        'Keep a crisp saved "Custom Clip Menu" message ready (pair choice from 144 wall, length, add-ons, turnaround)',
+        'Send personal "New drop is up!" previews to repeat custom buyers',
+        'Reach out to fellow male-thong / ebony creators for mutual Telegram Lounge & X shoutouts',
+        'Always invite new DM inquiries to join My Male Thong Lounge (@ebonymalethonger)'
+      ]
+    },
+    telegramlounge: {
+      path: 't.me/ebonymalethonger > Telegram Lounge Channel',
+      cadence: '3–5 channel drops/week',
+      bestFormat: 'First-look photos, native Telegram polls, direct links to every upload · Direct Bot API ready ⚡',
+      tags: 'malethong, ebony, pantyboy, newdrop, telegramlounge',
+      spaces: [
+        { name: 'First-Look Photo Drops' },
+        { name: 'Weekly Thong Polls' },
+        { name: 'New Upload Alerts' },
+        { name: 'Direct Bot API Broadcast ⚡' }
+      ],
+      ideas: [
+        'Post every new RedGifs / xHamster / Pornhub link here first with a crisp teaser photo via Remote Post',
+        'Run a native Telegram poll every Friday: "Which pair from the 144 wall should I shoot Sunday?"',
+        'Drop an exclusive uncropped phone snapshot once a week so subscribers stay active & share the channel',
+        'Pin a welcome message with your kaidagodsemperor.info hub & custom-order DM link'
+      ]
+    },
+    deviantart: {
+      path: 'deviantart.com > Art Gallery & Deviations',
+      cadence: '1–2 art / visual drops/week',
+      bestFormat: 'Stylized AI vs Real art series, color/swatch boards, editorial photography (tag mature properly)',
+      tags: 'aiart, characterdesign, fashion, lingerie, thong, aesthetic, obsidian, gold',
+      spaces: [
+        { name: 'AI vs Real Art Series' },
+        { name: 'Color & Swatch Charts' },
+        { name: 'Stylized Pin-Up Gallery' },
+        { name: 'Patreon Studio Funnel' }
+      ],
+      ideas: [
+        'Upload stylized obsidian-and-gold AI art drops paired with your Kai Da Studio aesthetic',
+        'Post your visual thong collection charts & color-family boards as collector showcase deviations',
+        'Organize deviations into clean gallery folders (AI Concepts, Color Charts, Studio Photography)',
+        'Include your kaidagodsemperor.info & Patreon Cali Thonger Studio links in every description'
+      ]
+    },
+    fascinum: {
+      path: 'fascinum.men > Member Profile & Galleries',
+      cadence: '1–2 gallery updates/month',
+      bestFormat: 'High-res thong fit-check photos (lace, satin, metallic, prints) + updated profile bio',
+      tags: 'mensunderwear, malethong, lace, satin, ebony, fitcheck',
+      spaces: [
+        { name: 'Member Photo Galleries' },
+        { name: 'Lace & Satin Highlights' },
+        { name: 'Profile Bio Funnel' }
+      ],
+      ideas: [
+        'Upload 3–5 sharpest high-res fit-check photos showcasing different cuts (Thong, Side-Tie, G-String)',
+        'Keep your member bio synced with your RedGifs, xHamster, and kaidagodsemperor.info hub',
+        'Add fabric & cut notes to each gallery caption to attract serious male-thong collectors'
+      ]
+    },
+    thongforum: {
+      path: 'aimoo.com > RedGifs Uploads Forum Board',
+      cadence: '1–2 forum posts/week',
+      bestFormat: 'Embedded RedGifs warm-up loops with cut/color/fabric notes + community discussion prompts',
+      tags: 'redgifs, malethong, ebony, side-tie, lace, satin',
+      spaces: [
+        { name: 'RedGifs Uploads Category' },
+        { name: 'Cut & Fabric Spotlight Threads' },
+        { name: 'Community Request Replies' }
+      ],
+      ideas: [
+        'Post each new 40–60s RedGifs loop as a clean thread with the exact cut, color & fabric in the title',
+        'End posts with a question ("Prefer lace or metallic satin for the next loop?") to boost thread bumps',
+        'Reply to active threads on the board to build loyal repeat traffic to your RedGifs & xHamster profiles'
+      ]
+    },
+    allmylinks: {
+      path: 'allmylinks.com > Primary Link Hub',
+      cadence: 'Refresh weekly / on big drops',
+      bestFormat: 'Top-3 conversion funnel: Warm-Ups → Full 5+ min Clips → VIP Fan Platforms',
+      tags: 'linkhub, allmylinks, funnel',
+      spaces: [
+        { name: 'Top 3 Featured Buttons' },
+        { name: 'Warm-Up CTA (RedGifs)' },
+        { name: 'VIP Platform Highlight' },
+        { name: 'Monthly Link Health Check' }
+      ],
+      ideas: [
+        'Pin your newest 5+ min clip or RedGifs warm-up as the #1 highlighted button each week',
+        'Keep the Kai Da Studio emblem avatar & tagline ("Locs down, booty out") consistent across all hubs',
+        'Audit every button once a month so zero links break or point to stale handles'
+      ]
+    },
+    gravatar: {
+      path: 'gravatar.com > Universal Identity Profile',
+      cadence: 'Update on brand refreshes',
+      bestFormat: 'Verified creator identity card, Kai Da Studio avatar, canonical link back to kaidagodsemperor.info',
+      tags: 'gravatar, identity, verified',
+      spaces: [
+        { name: 'Kai Da Studio Avatar' },
+        { name: 'Verified Bio & Links' },
+        { name: 'Canonical Hub Link' }
+      ],
+      ideas: [
+        'Upload your crisp new 512px Kai Da Studio K emblem (`assets/kai-icon-512.png`) as your Gravatar avatar',
+        'Verify your primary kaidagodsemperor.info link & top creator profiles are all listed cleanly'
+      ]
+    },
+    linkme: {
+      path: 'link.me > Backup Link Hub (Social-Safe)',
+      cadence: 'Refresh bi-weekly',
+      bestFormat: 'Clean secondary link hub ideal for TikTok, Snapchat, and X bios',
+      tags: 'linkme, bio, funnel',
+      spaces: [
+        { name: 'SFW Entry Links (Top)' },
+        { name: 'TikTok & Snap Safe Funnel' },
+        { name: 'Weekly Thumbnail Swap' }
+      ],
+      ideas: [
+        'Keep kaidagodsemperor.info, Patreon, and Telegram Lounge near the top for SFW-sensitive bios',
+        'Rotate your featured thumbnail/header photo every 2 weeks to keep return visitors clicking',
+        'Use Linkme as your backup bio link anytime another aggregator gets throttled'
+      ]
+    }
+  };
+
+  var piView = { filter: 'All', q: '', combo: null };
+
+  function piFresh() {
+    var feeds = {};
+    Object.keys(PI_PLAYBOOK).forEach(function (id) {
+      var p = PI_PLAYBOOK[id];
+      feeds[id] = {
+        spaces: p.spaces.map(function (s) { return { id: 'sp-' + stSlug(s.name), name: s.name, url: s.url || '', custom: false }; }),
+        ideas: p.ideas.map(function (txt, idx) { return { id: 'id-' + id + '-' + idx, text: txt, starred: false, done: false, custom: false }; }),
+        note: ''
+      };
+    });
+    return { version: 1, updated: null, feeds: feeds };
+  }
+  function piLoad() {
+    var base = piFresh();
+    var raw = null;
+    try { raw = JSON.parse(localStorage.getItem(PI_KEY) || 'null'); } catch (e) { raw = null; }
+    if (!raw || !raw.feeds) return base;
+    Object.keys(base.feeds).forEach(function (id) {
+      if (!raw.feeds[id]) raw.feeds[id] = base.feeds[id];
+      else {
+        if (!Array.isArray(raw.feeds[id].spaces)) raw.feeds[id].spaces = base.feeds[id].spaces;
+        if (!Array.isArray(raw.feeds[id].ideas)) raw.feeds[id].ideas = base.feeds[id].ideas;
+        if (typeof raw.feeds[id].note !== 'string') raw.feeds[id].note = '';
+      }
+    });
+    return raw;
+  }
+  function piSave(data, touch) {
+    if (touch !== false) data.updated = Date.now();
+    try { localStorage.setItem(PI_KEY, JSON.stringify(data)); } catch (e) { toast('Could not save Post Ideas in this browser'); }
+  }
+  function piEnsureFeed(data, id) {
+    if (!data.feeds[id]) data.feeds[id] = { spaces: [], ideas: [], note: '' };
+    return data.feeds[id];
+  }
+  function piDaysSince(isoDate) {
+    if (!isoDate) return null;
+    var parts = String(isoDate).split('-');
+    if (parts.length !== 3) return null;
+    var d = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
+    if (isNaN(d.getTime())) return null;
+    return Math.floor((Date.now() - d.getTime()) / 86400000);
+  }
+  function piNeedsLove(profile) {
+    if (!profile) return false;
+    if (profile.status === 'Needs Action' || profile.status === 'Drafts Ready' || profile.status === 'Flagged') return true;
+    var days = piDaysSince(profile.lastPosted);
+    return days === null || days >= 7;
+  }
+  function piDraftInRemotePost(feedId, title, caption, tags, spaceName) {
+    var pb = PI_PLAYBOOK[feedId] || {};
+    var d = rpEmptyDraft();
+    d.targets = [feedId];
+    d.title = title || '';
+    d.caption = (spaceName ? ('[' + spaceName + '] ') : '') + (caption || '');
+    d.tags = tags || pb.tags || '';
+    rpDraft = d;
+    rpView.composerOpen = true;
+    state.vaultTab = 'post';
+    renderVault();
+    toast('Loaded idea into Remote Post composer');
+  }
+  function piSpinCombo(preferredFeedId) {
+    var feeds = rpAllFeeds().filter(function (f) { return f.mode !== 'hub'; });
+    var feed = preferredFeedId ? rpFeedById(preferredFeedId, feeds) : null;
+    if (!feed) feed = feeds[Math.floor(Math.random() * feeds.length)] || rpAllFeeds()[0];
+    var data = piLoad();
+    var fd = piEnsureFeed(data, feed.id);
+    var pb = PI_PLAYBOOK[feed.id] || {};
+    var space = fd.spaces.length ? fd.spaces[Math.floor(Math.random() * fd.spaces.length)] : null;
+    var idea = fd.ideas.length ? fd.ideas[Math.floor(Math.random() * fd.ideas.length)] : null;
+    var slot = W365_SLOTS[Math.floor(Math.random() * W365_SLOTS.length)];
+    var pair = W365_PAIRS[slot.p] || W365_PAIRS[0];
+    var vibe = w365Vibe(slot);
+    var title = pair.name + ' (' + pair.cut + ') — ' + vibe.t;
+    var caption = 'Locs down, booty out ✨ Wearing ' + pair.name + ' (' + pair.fam + ' · ' + pair.pattern + '). Vibe: ' + vibe.t + ' — ' + vibe.d;
+    piView.combo = {
+      feed: feed,
+      space: space ? space.name : (pb.path || feed.platform),
+      idea: idea ? idea.text : (pb.bestFormat || 'Post a fresh fit check'),
+      pair: pair,
+      vibe: vibe,
+      title: title,
+      caption: caption,
+      tags: rpFormatTags([pair.cut.replace(/[^a-z0-9]+/gi, ''), pair.pattern.split(/[ ,/]+/)[0], pb.tags || 'malethong, ebony, pantyboy'].filter(Boolean).join(', '), 'comma')
+    };
+    return piView.combo;
+  }
+
+  function piCatalogGapSummary() {
+    var items = state.items || [];
+    if (!items.length) {
+      return {
+        headline: 'Catalog is ready for your first batch',
+        detail: 'Add or import Drive items to unlock live gap detection across cuts (Thong, G-String, Side-Tie, Cheeky Brief) and fabrics (Lace/Mesh, Satin, Print).'
+      };
+    }
+    var cutCounts = {}; CUTS.forEach(function (c) { cutCounts[c] = 0; });
+    var patCounts = {}; PATTERNS.forEach(function (p) { patCounts[p] = 0; });
+    var ready = 0;
+    items.forEach(function (it) {
+      if (it.cut && cutCounts[it.cut] !== undefined) cutCounts[it.cut]++;
+      if (it.pattern && patCounts[it.pattern] !== undefined) patCounts[it.pattern]++;
+      if (it.status === 'Ready to Post') ready++;
+    });
+    var leastCut = CUTS.slice().sort(function (a, b) { return cutCounts[a] - cutCounts[b]; })[0];
+    var leastPat = PATTERNS.slice().sort(function (a, b) { return patCounts[a] - patCounts[b]; })[0];
+    return {
+      headline: ready ? (ready + ' Ready-to-Post item' + (ready === 1 ? '' : 's') + ' waiting in Catalog') : ('Shoot more ' + leastCut + ' & ' + leastPat),
+      detail: 'Under-used in your Catalog: ' + leastCut + ' (' + cutCounts[leastCut] + ' items) & ' + leastPat + ' (' + patCounts[leastPat] + ' items).' + (ready ? (' Push your ' + ready + ' Ready items into Remote Post first!') : '')
+    };
+  }
+
+  function piOpenAddSpace(data, feedId, platformName) {
+    var nameIn = textInput('', 'e.g. Male Thongers, r/malethongs, Lace Category…');
+    var urlIn = textInput('', 'Optional direct link https://…', 'url');
+    var err = h('div', { class: 'v-err' });
+    var ref = openSheet('Add Community / Space · ' + platformName, [
+      field('Community, Category or Tag Name', nameIn),
+      field('Direct Link (Optional)', urlIn),
+      err,
+      h('div', { class: 'v-savebar' }, [
+        h('button', { type: 'button', class: 'v-btn primary', text: 'Add to ' + platformName, onclick: function () {
+          var nm = nameIn.value.trim();
+          if (!nm) { err.textContent = 'Enter a community, category, or tag name.'; return; }
+          var fd = piEnsureFeed(data, feedId);
+          fd.spaces.push({ id: 'sp-' + uid(), name: nm, url: stSafeUrl(urlIn.value.trim()), custom: true });
+          piSave(data);
+          ref.close();
+          renderVault();
+          toast('Added "' + nm + '" to ' + platformName);
+        } })
+      ])
+    ]);
+    setTimeout(function () { nameIn.focus(); }, 40);
+  }
+
+  function piOpenAddIdea(data, feedId, platformName) {
+    var txtIn = textarea('', 'e.g. Film a 6-min satin thong try-on with purple backlight…');
+    var err = h('div', { class: 'v-err' });
+    var ref = openSheet('Add Post Idea · ' + platformName, [
+      field('What to do / use more of', txtIn),
+      err,
+      h('div', { class: 'v-savebar' }, [
+        h('button', { type: 'button', class: 'v-btn primary', text: 'Save Idea', onclick: function () {
+          var t = txtIn.value.trim();
+          if (!t) { err.textContent = 'Enter an idea first.'; return; }
+          var fd = piEnsureFeed(data, feedId);
+          fd.ideas.unshift({ id: 'id-' + uid(), text: t, starred: true, done: false, custom: true });
+          piSave(data);
+          ref.close();
+          renderVault();
+          toast('Saved idea for ' + platformName);
+        } })
+      ])
+    ]);
+    setTimeout(function () { txtIn.focus(); }, 40);
+  }
+
+  function piExport(data) {
+    var out = { format: 'kaidagod_post_ideas', version: 1, exported: new Date().toISOString(), updated: data.updated, feeds: data.feeds };
+    downloadBlob(new Blob([JSON.stringify(out, null, 2)], { type: 'application/json' }), 'post-ideas-' + stamp() + '.json');
+    toast('Post Ideas exported');
+  }
+  function piImport(file) {
+    file.text().then(function (txt) {
+      var d = JSON.parse(txt);
+      if (!d || d.format !== 'kaidagod_post_ideas' || !d.feeds) throw new Error('Not a Post Ideas export file.');
+      piSave({ version: 1, updated: Date.now(), feeds: d.feeds }, false);
+      renderVault();
+      toast('Post Ideas imported');
+    }).catch(function (e) { toast('Import failed: ' + (e && e.message || e)); });
+  }
+
+  function renderIdeasTab(root) {
+    var data = piLoad();
+    var feeds = rpAllFeeds();
+    var stData = stLoad();
+    var stById = {};
+    (stData.profiles || []).forEach(function (p) { stById[p.id] = p; });
+
+    root.appendChild(vaultRevealActiveTab(vaultTopBar('ideas')));
+
+    var needsLoveList = feeds.filter(function (f) { return piNeedsLove(stById[f.id]); });
+    var starredCount = 0;
+    feeds.forEach(function (f) {
+      var fd = piEnsureFeed(data, f.id);
+      fd.ideas.forEach(function (i) { if (i.starred) starredCount++; });
+    });
+    var readyCat = state.items.filter(function (it) { return it.status === 'Ready to Post'; }).length;
+
+    var stats = h('div', { class: 'v-stats pi-stats' }, [
+      stat(feeds.length, 'Tailored Links'),
+      stat(needsLoveList.length, 'Needs Love / Action', true),
+      stat(readyCat, 'Ready in Catalog'),
+      stat(starredCount, 'Starred Focus Ideas')
+    ]);
+
+    /* ---- Live Smart Radar ("What You Should Post More Of Right Now") ---- */
+    if (!piView.combo) piSpinCombo();
+    var combo = piView.combo;
+    var catGap = piCatalogGapSummary();
+
+    var priorityProfiles = needsLoveList.slice().sort(function (a, b) {
+      var pa = stById[a.id] || {}, pb = stById[b.id] || {};
+      var pri = function (s) { return s === 'Needs Action' ? 0 : (s === 'Drafts Ready' ? 1 : (s === 'Flagged' ? 2 : 3)); };
+      return pri(pa.status) - pri(pb.status);
+    }).slice(0, 5);
+
+    var radarOverdue = h('div', { class: 'pi-rcard' }, [
+      h('div', { class: 'pi-rhead' }, [h('span', { class: 'pi-rkicker', text: 'LIVE FROM STATUS & INSIGHTS' }), h('b', { text: 'Feeds Needing Action or Fresh Drops' })]),
+      priorityProfiles.length
+        ? h('div', { class: 'pi-rchips' }, priorityProfiles.map(function (f) {
+            var pr = stById[f.id] || {};
+            var days = piDaysSince(pr.lastPosted);
+            var tag = (pr.status === 'Needs Action' || pr.status === 'Drafts Ready' || pr.status === 'Flagged')
+              ? pr.status
+              : (days === null ? 'No post logged' : (days + 'd ago'));
+            return h('button', { type: 'button', class: 'v-chip', text: f.platform + ' · ' + tag, onclick: function () {
+              piView.filter = 'All';
+              piView.q = f.platform;
+              renderVault();
+            } });
+          }))
+        : h('p', { class: 'v-note', text: 'Every profile has a recent post logged — nice momentum!' }),
+      h('div', { class: 'v-note', style: 'margin-top:6px', text: 'Tap any feed chip above to filter straight to its communities & posting playbook.' })
+    ]);
+
+    var radarCatalog = h('div', { class: 'pi-rcard' }, [
+      h('div', { class: 'pi-rhead' }, [h('span', { class: 'pi-rkicker', text: 'LIVE FROM CATALOG & ARCHIVE' }), h('b', { text: catGap.headline })]),
+      h('p', { class: 'v-note', style: 'margin:4px 0 8px', text: catGap.detail }),
+      h('div', { class: 'v-actions' }, [
+        h('button', { type: 'button', class: 'v-btn small', text: 'Open Catalog', onclick: function () { state.vaultTab = 'catalog'; renderVault(); } }),
+        h('button', { type: 'button', class: 'v-btn small', text: 'Open Remote Post', onclick: function () { state.vaultTab = 'post'; renderVault(); } })
+      ])
+    ]);
+
+    var radarSpin = h('div', { class: 'pi-rcard pi-rspin' }, [
+      h('div', { class: 'pi-rhead' }, [h('span', { class: 'pi-rkicker', text: '365 WHEEL × 22 FEEDS GENERATOR' }), h('b', { text: combo.feed.platform + ' › ' + combo.space })]),
+      h('div', { class: 'pi-combo-pair', text: 'Pair: ' + combo.pair.name + ' (' + combo.pair.cut + ' · ' + combo.pair.fam + ')' }),
+      h('div', { class: 'pi-combo-vibe', text: 'Vibe: ' + combo.vibe.t + ' — ' + combo.vibe.d }),
+      h('div', { class: 'pi-combo-tip', text: 'Angle: ' + combo.idea }),
+      h('div', { class: 'v-actions', style: 'margin-top:8px' }, [
+        h('button', { type: 'button', class: 'v-btn small', text: '🎲 Spin New Idea', onclick: function () { piSpinCombo(); renderVault(); } }),
+        h('button', { type: 'button', class: 'v-btn small primary', text: '→ Draft in Remote Post', onclick: function () { piDraftInRemotePost(combo.feed.id, combo.title, combo.caption, combo.tags, combo.space); } })
+      ])
+    ]);
+
+    var radar = h('section', { class: 'pi-radar', 'aria-label': 'Smart Posting Radar' }, [radarOverdue, radarCatalog, radarSpin]);
+
+    /* ---- Toolbar & Filters ---- */
+    var importInput = h('input', { type: 'file', accept: 'application/json,.json', style: 'display:none' });
+    importInput.addEventListener('change', function () { if (importInput.files && importInput.files[0]) piImport(importInput.files[0]); importInput.value = ''; });
+
+    var search = h('input', { class: 'v-search st-search', type: 'search', placeholder: 'Search platform, community (e.g. Male Thongers), tag, or idea…', value: piView.q, 'aria-label': 'Search Post Ideas' });
+    var chips = h('div', { class: 'v-frow st-chips' });
+    var countEl = h('div', { class: 'v-count' });
+    var gridEl = h('div', { class: 'pi-grid' });
+
+    var filterDefs = [
+      { id: 'All', label: 'All (' + feeds.length + ')' },
+      { id: 'Needs Love', label: 'Needs Love (' + needsLoveList.length + ')' },
+      { id: 'Starred', label: 'Starred (' + starredCount + ')' },
+      { id: 'Featured', label: 'Featured' },
+      { id: 'Video & Clips', label: 'Video & Clips' },
+      { id: 'Live & Fan Platforms', label: 'Live & Fan' },
+      { id: 'Socials & Microblogs', label: 'Socials' },
+      { id: 'Directories & Extras', label: 'Directories' }
+    ];
+
+    function drawChips() {
+      chips.textContent = '';
+      filterDefs.forEach(function (fd) {
+        chips.appendChild(h('button', { type: 'button', class: 'v-chip' + (piView.filter === fd.id ? ' on' : ''), text: fd.label, onclick: function () {
+          piView.filter = fd.id;
+          drawChips();
+          drawGrid();
+        } }));
+      });
+    }
+
+    function matchesCard(f) {
+      var fd = piEnsureFeed(data, f.id);
+      var pb = PI_PLAYBOOK[f.id] || {};
+      var pr = stById[f.id];
+      if (piView.filter === 'Needs Love' && !piNeedsLove(pr)) return false;
+      else if (piView.filter === 'Starred' && !fd.ideas.some(function (i) { return i.starred; })) return false;
+      else if (piView.filter !== 'All' && piView.filter !== 'Needs Love' && piView.filter !== 'Starred' && f.category !== piView.filter) return false;
+      var q = piView.q.trim().toLowerCase();
+      if (!q) return true;
+      var hay = [
+        f.platform, f.handle, f.category, pb.path || '', pb.bestFormat || '', pb.tags || '', fd.note || '',
+        fd.spaces.map(function (s) { return s.name; }).join(' '),
+        fd.ideas.map(function (i) { return i.text; }).join(' ')
+      ].join(' ').toLowerCase();
+      return hay.indexOf(q) >= 0;
+    }
+
+    function drawGrid() {
+      gridEl.textContent = '';
+      var shown = feeds.filter(matchesCard);
+      countEl.textContent = shown.length + ' of ' + feeds.length + ' profile playbooks';
+      if (!shown.length) {
+        gridEl.appendChild(h('div', { class: 'v-empty', style: 'grid-column:1/-1' }, [
+          h('b', { text: 'No matching playbooks' }),
+          'Try clearing the search or choosing another filter.'
+        ]));
+        return;
+      }
+      shown.forEach(function (f) {
+        var fd = piEnsureFeed(data, f.id);
+        var pb = PI_PLAYBOOK[f.id] || { path: f.platform + ' > Feed', cadence: 'Regular drops', bestFormat: f.hint || 'Share tailored updates', tags: 'malethong, ebony, pantyboy' };
+        var pr = stById[f.id] || {};
+        var days = piDaysSince(pr.lastPosted);
+        var freshLabel = pr.lastPosted ? (days === 0 ? 'Posted today' : (days + 'd ago')) : 'Not posted yet';
+        var needs = piNeedsLove(pr);
+
+        var spaceChips = h('div', { class: 'pi-spaces' }, fd.spaces.map(function (sp) {
+          return h('span', { class: 'pi-sp-wrap' }, [
+            sp.url
+              ? h('a', { class: 'pi-sp-chip linked', href: sp.url, target: '_blank', rel: 'noopener noreferrer', title: 'Open ' + sp.name, text: sp.name + ' ↗' })
+              : h('button', { type: 'button', class: 'pi-sp-chip', title: 'Copy "' + sp.name + '"', text: sp.name, onclick: function () { copyText(sp.name, sp.name); } }),
+            sp.custom ? h('button', { type: 'button', class: 'pi-sp-del', 'aria-label': 'Remove ' + sp.name, text: '×', onclick: function () {
+              fd.spaces = fd.spaces.filter(function (x) { return x.id !== sp.id; });
+              piSave(data); drawGrid();
+            } }) : null
+          ]);
+        }).concat([
+          h('button', { type: 'button', class: 'pi-sp-add', text: '+ Add Space', onclick: function () { piOpenAddSpace(data, f.id, f.platform); } })
+        ]));
+
+        var ideaList = h('ul', { class: 'pi-ideas' }, fd.ideas.map(function (idea) {
+          return h('li', { class: 'pi-idea' + (idea.starred ? ' star' : '') + (idea.done ? ' done' : '') }, [
+            h('button', { type: 'button', class: 'pi-star' + (idea.starred ? ' on' : ''), title: idea.starred ? 'Unstar idea' : 'Star as "Use More Of"', text: idea.starred ? '★' : '☆', onclick: function () {
+              idea.starred = !idea.starred;
+              piSave(data); renderVault();
+            } }),
+            h('span', { class: 'pi-idea-txt', text: idea.text, onclick: function () {
+              idea.done = !idea.done;
+              piSave(data); drawGrid();
+            } }),
+            h('div', { class: 'pi-idea-btns' }, [
+              h('button', { type: 'button', class: 'pi-mini', title: 'Send this idea straight to Remote Post', text: '→ Draft', onclick: function () {
+                piDraftInRemotePost(f.id, f.platform + ' Drop', idea.text, pb.tags, fd.spaces[0] ? fd.spaces[0].name : '');
+              } }),
+              idea.custom ? h('button', { type: 'button', class: 'pi-mini del', title: 'Delete custom idea', text: '×', onclick: function () {
+                fd.ideas = fd.ideas.filter(function (x) { return x.id !== idea.id; });
+                piSave(data); renderVault();
+              } }) : null
+            ])
+          ]);
+        }));
+
+        var noteIn = h('input', { type: 'text', class: 'st-in pi-note-in', placeholder: 'Personal note for ' + f.platform + ' (what performed best, links, rules)…', value: fd.note || '', 'aria-label': 'Personal note for ' + f.platform });
+        noteIn.addEventListener('input', function () { fd.note = noteIn.value; piSave(data); });
+
+        gridEl.appendChild(h('article', { class: 'pi-card' + (needs ? ' needs' : '') }, [
+          h('div', { class: 'pi-chead' }, [
+            h('div', { class: 'pi-cid' }, [
+              h('div', { class: 'pi-cpath', text: pb.path }),
+              h('div', { class: 'pi-ctitle' }, [
+                h('b', { text: f.platform }),
+                f.handle ? h('span', { class: 'pi-chandle', text: f.handle }) : null
+              ])
+            ]),
+            h('div', { class: 'pi-cbadges' }, [
+              pr.status ? h('span', { class: 'pi-badge ' + (needs ? 'warn' : 'ok'), text: pr.status }) : null,
+              h('span', { class: 'pi-badge', text: freshLabel })
+            ])
+          ]),
+          pr.note ? h('div', { class: 'pi-stnote', text: 'Tracker note: ' + pr.note }) : null,
+          h('div', { class: 'pi-sec-lbl', text: 'Communities / Categories / Spaces to Use' }),
+          spaceChips,
+          h('div', { class: 'pi-sec-lbl', style: 'margin-top:8px' }, [
+            h('span', { text: 'What to Post / Use More Of' }),
+            h('span', { class: 'pi-cadence', text: pb.cadence })
+          ]),
+          ideaList,
+          h('div', { class: 'pi-meta-box' }, [
+            h('div', { class: 'pi-format' }, [h('b', { text: 'Best Format: ' }), pb.bestFormat]),
+            pb.tags ? h('div', { class: 'pi-tags-row' }, [
+              h('span', { class: 'pi-tags-txt', text: 'Tags: ' + pb.tags }),
+              h('button', { type: 'button', class: 'pi-mini', text: 'Copy Tags', onclick: function () { copyText(pb.tags, f.platform + ' tags'); } })
+            ]) : null
+          ]),
+          noteIn,
+          h('div', { class: 'pi-cactions' }, [
+            h('button', { type: 'button', class: 'v-btn small primary', text: '→ Draft in Remote Post', onclick: function () {
+              var star = fd.ideas.filter(function (i) { return i.starred; })[0] || fd.ideas[0];
+              piDraftInRemotePost(f.id, '', star ? star.text : '', pb.tags, fd.spaces[0] ? fd.spaces[0].name : '');
+            } }),
+            h('button', { type: 'button', class: 'v-btn small', text: '+ Add Idea', onclick: function () { piOpenAddIdea(data, f.id, f.platform); } }),
+            h('button', { type: 'button', class: 'v-btn small', text: '🎲 Spin Pair', onclick: function () { piSpinCombo(f.id); renderVault(); root.scrollTop = 0; } }),
+            f.uploadUrl ? h('a', { class: 'v-btn small rp-alink', href: f.uploadUrl, target: '_blank', rel: 'noopener noreferrer', text: 'Open ↗' }) : null
+          ])
+        ]));
+      });
+    }
+
+    search.addEventListener('input', function () { piView.q = search.value; drawGrid(); });
+    drawChips();
+    drawGrid();
+
+    var foot = h('div', { class: 'st-foot' }, [
+      h('p', { class: 'v-note', text: 'Private · custom communities, starred focus ideas & notes save in this browser and sync with Drive Cloud.' }),
+      h('button', { type: 'button', class: 'v-btn small danger', text: 'Reset Defaults', onclick: function () {
+        if (!confirm('Reset Post Ideas to the default 22-link playbook? Your custom communities and ideas will be cleared.')) return;
+        try { localStorage.removeItem(PI_KEY); } catch (e) {}
+        piView = { filter: 'All', q: '', combo: null };
+        renderVault();
+        toast('Post Ideas reset to defaults');
+      } })
+    ]);
+
+    root.appendChild(h('main', { class: 'v-main pi-main' }, [
+      h('div', { class: 'v-h1' }, [
+        h('div', {}, [
+          h('h2', { text: 'Post Ideas & Playbook' }),
+          h('div', { class: 'v-sub', text: 'Communities, categories & what to post more of across all ' + feeds.length + ' Public Hub links · Private' })
+        ]),
+        h('div', { class: 'v-actions' }, [
+          h('button', { type: 'button', class: 'v-btn small primary', text: '🎲 Spin Random Idea', onclick: function () { piSpinCombo(); renderVault(); } }),
+          h('button', { type: 'button', class: 'v-btn small', text: 'Export JSON', onclick: function () { piExport(data); } }),
+          h('button', { type: 'button', class: 'v-btn small', text: 'Import JSON', onclick: function () { importInput.click(); } }),
+          importInput
+        ])
+      ]),
+      stats,
+      radar,
+      h('div', { class: 'st-tools' }, [search]),
+      chips,
+      countEl,
+      gridEl,
+      foot
     ]));
   }
 
