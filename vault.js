@@ -619,10 +619,11 @@
     setTimeout(function () { input.focus(); }, 50);
   }
   function crownSvg() {
-    var s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    s.setAttribute('viewBox', '0 0 64 64'); s.setAttribute('width', '52'); s.setAttribute('height', '52'); s.setAttribute('aria-hidden', 'true');
-    s.innerHTML = '<path d="M10 44 L18 16 L32 31 L46 16 L54 44 Z" fill="none" stroke="#d4af37" stroke-width="2.4" stroke-linejoin="round"/><path d="M10 49 H54" stroke="#d4af37" stroke-width="2.4" stroke-linecap="round"/>';
-    return s;
+    return h('picture', { class: 'v-pin-logo', 'aria-hidden': 'true' }, [
+      h('source', { srcset: 'assets/kai-icon-512.png', media: '(prefers-reduced-motion: reduce)' }),
+      h('source', { srcset: 'assets/kai-logo-animated.webp', type: 'image/webp' }),
+      h('img', { src: 'assets/kai-logo-animated.gif', alt: '', width: '72', height: '72' })
+    ]);
   }
 
   /* ---------- overlays ---------- */
@@ -1503,6 +1504,7 @@
       return h('button', { type: 'button', role: 'tab', class: active === id ? 'on' : null, 'aria-selected': active === id ? 'true' : 'false', text: label, onclick: function () { if (state.vaultTab !== id) { state.vaultTab = id; renderVault(); } } });
     }
     return h('div', { class: 'v-top' }, [
+      h('img', { class: 'v-brand-ico', src: 'assets/favicon.png', alt: 'Kai Da Studio', width: '32', height: '32' }),
       h('div', { class: 'v-switch', role: 'tablist' }, [
         h('button', { type: 'button', role: 'tab', 'aria-selected': 'false', text: 'Public Hub', onclick: lock }),
         tab('catalog', 'Catalog & Archive'),

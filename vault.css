@@ -588,4 +588,11 @@ input[type=date].st-in{color-scheme:dark}
   .gd-stats .v-stat:last-child{grid-column:1 / -1}
 }
 
+/* ---------- Kai Da Studio brand icons ---------- */
+.v-brand-ico{width:32px;height:32px;border-radius:9px;border:1px solid var(--v-line);background:#0f1014;flex:0 0 auto;display:block;box-shadow:0 0 12px rgba(212,175,55,.22)}
+.v-pin-logo{width:72px;height:72px;margin:0 auto 6px;display:block;border-radius:16px;overflow:hidden;border:1px solid var(--v-line);background:#0f1014;box-shadow:0 10px 26px rgba(0,0,0,.55),0 0 18px rgba(212,175,55,.24)}
+.v-pin-logo img{width:100%;height:100%;display:block;object-fit:cover}
+@media (max-width:560px){.v-brand-ico{display:none}}
+
+
 
