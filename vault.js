@@ -54,9 +54,9 @@
     setTimeout(function () { t.remove(); }, 2200);
   }
   function fmtBytes(n) {
-    if (!n) return '0 B';
-    var u = ['B', 'KB', 'MB', 'GB'], i = Math.floor(Math.log(n) / Math.log(1024));
-    return (n / Math.pow(1024, i)).toFixed(i ? 1 : 0) + ' ' + u[i];
+    if (!n || n <= 0) return '0 B';
+    var u = ['B', 'KB', 'MB', 'GB', 'TB'], i = Math.min(u.length - 1, Math.floor(Math.log(n) / Math.log(1024)));
+    return (n / Math.pow(1024, i)).toFixed(i >= 3 ? 2 : (i ? 1 : 0)) + ' ' + u[i];
   }
 
   /* ---------- IndexedDB ---------- */
@@ -1091,11 +1091,14 @@
     if (!item) return;
     var model = JSON.parse(JSON.stringify(Object.assign(defaults(), item, { blob: undefined, thumb: undefined })));
     var nodes = [];
+    var driveNote = h('div', { class: 'v-progress' });
     var prev = h('div', { class: 'v-preview' });
     if (item.kind === 'video' && item.blob) {
       prev.appendChild(h('video', { src: urlFor(item, 'full'), controls: true, playsinline: true, preload: 'metadata', poster: item.thumb ? urlFor(item, 'thumb') : null }));
     } else if (item.blob || item.thumb) {
       prev.appendChild(h('img', { src: urlFor(item, item.blob ? 'full' : 'thumb'), alt: '' }));
+    } else if (item.driveFileId) {
+      prev.appendChild(h('div', { class: 'v-linkref' }, ['☁ Stored on Google Drive (' + (item.driveAccount || 'Drive') + ')']));
     } else {
       var lr = h('div', { class: 'v-linkref' }, ['Link-only item']);
       var href = item.link || item.sourceLink;
@@ -1113,15 +1116,58 @@
     }
     renderSteps();
 
+    var streamDriveBtn = (item.driveFileId && !item.blob) ? h('button', { class: 'v-btn small', type: 'button', text: item.kind === 'video' ? '▶ Stream from Drive' : '☁ Load Full Photo', onclick: function () {
+      var sl = gdFindSlotByEmail(item.driveAccount);
+      if (!sl) { toast('Connect Google Drive in the Drive Cloud tab to stream this file.'); return; }
+      streamDriveBtn.disabled = true; driveNote.textContent = 'Streaming from Google Drive…';
+      gdDownloadBlob(sl, item.driveFileId, item.mime).then(function (b) {
+        var u = rpTempUrl(b);
+        prev.textContent = '';
+        if (item.kind === 'video') prev.appendChild(h('video', { src: u, controls: true, playsinline: true, autoplay: true }));
+        else prev.appendChild(h('img', { src: u, alt: '' }));
+        driveNote.textContent = 'Loaded full media from ' + (item.driveAccount || 'Google Drive') + ' (' + fmtBytes(b.size) + ').';
+      }).catch(function (e) { streamDriveBtn.disabled = false; driveNote.textContent = 'Stream error: ' + (e && e.message || e); });
+    } }) : null;
+
+    var dlDriveBtn = (item.driveFileId && !item.blob) ? h('button', { class: 'v-btn small', type: 'button', text: 'Download from Drive', onclick: function () {
+      var sl = gdFindSlotByEmail(item.driveAccount);
+      if (!sl) { toast('Connect Google Drive in the Drive Cloud tab first.'); return; }
+      driveNote.textContent = 'Downloading from Google Drive…';
+      gdDownloadBlob(sl, item.driveFileId, item.mime).then(function (b) {
+        downloadBlob(b, item.fileName || item.driveName || (item.title || 'item'));
+        driveNote.textContent = 'Downloaded from Google Drive.';
+      }).catch(function (e) { driveNote.textContent = 'Download failed: ' + (e && e.message || e); });
+    } }) : null;
+
+    var offloadBtn = (item.blob && !item.driveFileId) ? h('button', { class: 'v-btn small', type: 'button', text: '☁ Offload to Drive', onclick: function () {
+      var sl = gdPickSlot();
+      if (!sl) { toast('Connect Google Drive in the Drive Cloud tab first.'); return; }
+      offloadBtn.disabled = true;
+      gdOffloadCatalogItem(item, sl, function (l, t) {
+        driveNote.textContent = 'Uploading to 10 TB Drive (' + (t ? Math.round(100 * l / t) : 100) + '%)…';
+      }).then(function () {
+        return loadAll();
+      }).then(function () {
+        toast('Offloaded to Google Drive · local space freed');
+        ref.close();
+        renderVault();
+      }).catch(function (e) { offloadBtn.disabled = false; driveNote.textContent = 'Offload failed: ' + (e && e.message || e); });
+    } }) : null;
+
     nodes.push(h('div', { class: 'v-detail-actions' }, [
       h('button', { class: 'v-btn primary small', type: 'button', text: 'Send to Remote Post', onclick: function () { ref.close(); rpStartFromCatalog(Object.assign({}, item, model, { blob: item.blob, thumb: item.thumb })); } }),
+      streamDriveBtn,
+      dlDriveBtn,
+      offloadBtn,
+      item.driveWebViewLink ? h('a', { class: 'v-btn small rp-alink', href: item.driveWebViewLink, target: '_blank', rel: 'noopener noreferrer', text: 'Open in Drive ↗' }) : null,
       h('button', { class: 'v-btn small', type: 'button', text: 'Copy Caption', onclick: function () { copyText(model.caption, 'Caption'); } }),
       h('button', { class: 'v-btn small', type: 'button', text: 'Copy Tags', onclick: function () { copyText(model.tags, 'Tags'); } }),
       item.blob ? h('button', { class: 'v-btn small', type: 'button', text: 'Save File', onclick: function () { downloadBlob(item.blob, item.fileName || (item.title || 'item')); } }) : null
     ]));
+    nodes.push(driveNote);
     nodes.push(field('Quick Status', statusWrap));
     nodes = nodes.concat(metaFields(model));
-    nodes.push(h('div', { class: 'v-note', text: (item.kind === 'link' ? 'Link-only item' : (item.kind === 'video' ? 'Video' : 'Photo') + (item.size ? ' · ' + fmtBytes(item.size) : '')) + ' · Added ' + new Date(item.created).toLocaleString() }));
+    nodes.push(h('div', { class: 'v-note', text: (item.kind === 'link' ? 'Link-only item' : (item.kind === 'video' ? 'Video' : 'Photo') + (item.size ? ' · ' + fmtBytes(item.size) : '')) + (item.driveFileId ? (' · ☁ Drive (' + (item.driveAccount || 'Cloud') + ')') : ' · Local Browser') + ' · Added ' + new Date(item.created).toLocaleString() }));
 
     var saveBtn = h('button', { class: 'v-btn primary', type: 'button', text: 'Save Changes' });
     var delBtn = h('button', { class: 'v-btn danger', type: 'button', text: 'Delete' });
@@ -1324,6 +1370,14 @@
     nodes.push(prog);
 
     nodes.push(h('div', { class: 'v-sep' }));
+    nodes.push(h('div', { class: 'v-label', text: 'Google Drive 10 TB Cloud Storage & Sync' }));
+    var gdLive = gdConnectedSlots().length;
+    nodes.push(h('p', { class: 'v-note', text: gdLive ? (gdLive + ' of 2 Google Drive 5 TB accounts connected. Use Drive Cloud to sync across devices, offload local media, or import from 01_Media_Vault.') : 'Pool both 5 TB Google Drive accounts (kaidagodemperor@gmail.com + kaidagodstudio26@gmail.com) to bypass browser storage limits and sync across devices.' }));
+    nodes.push(h('div', { class: 'v-detail-actions' }, [
+      h('button', { class: 'v-btn primary small', type: 'button', text: 'Open Drive Cloud (10 TB)', onclick: function () { ref.close(); state.vaultTab = 'drive'; renderVault(); } })
+    ]));
+
+    nodes.push(h('div', { class: 'v-sep' }));
     nodes.push(h('div', { class: 'v-label', text: 'Storage' }));
     var storeNote = h('p', { class: 'v-note', text: 'Checking storage…' });
     nodes.push(storeNote);
@@ -1365,7 +1419,8 @@
     if (it.kind === 'video') thumb.appendChild(h('span', { class: 'v-play', text: '▶' }));
     thumb.appendChild(h('div', { class: 'v-badges' }, [
       h('span', { class: 'v-status' + (it.status === 'Ready to Post' ? ' ready' : it.status === 'Posted' ? ' posted' : ''), text: it.status || 'Raw' }),
-      h('span', { class: 'v-face ' + (it.face === 'visible' ? 'visible' : 'safe'), text: it.face === 'visible' ? 'Face Visible' : 'Faceless' })
+      h('span', { class: 'v-face ' + (it.face === 'visible' ? 'visible' : 'safe'), text: it.face === 'visible' ? 'Face Visible' : 'Faceless' }),
+      it.driveFileId ? h('span', { class: 'v-drive-badge', text: it.blob ? '☁ Drive + Local' : '☁ Drive' }) : null
     ]));
     var pills = [h('span', { class: 'v-pill cut', text: (it.cut || 'Thong') + (it.color ? ' · ' + it.color : '') })];
     if (it.toy) pills.push(h('span', { class: 'v-pill toy', text: 'With Toy' }));
@@ -1385,6 +1440,7 @@
     if (state.vaultTab === 'status') { renderStatusTab(root); root.scrollTop = scrollY; return; }
     if (state.vaultTab === 'wheel') { renderWheelTab(root); root.scrollTop = scrollY; return; }
     if (state.vaultTab === 'post') { renderPostTab(root); root.scrollTop = scrollY; return; }
+    if (state.vaultTab === 'drive') { renderDriveTab(root); root.scrollTop = scrollY; return; }
     root.appendChild(vaultRevealActiveTab(vaultTopBar('catalog')));
 
     var items = state.items;
@@ -1414,7 +1470,7 @@
     if (!shown.length) {
       grid = h('div', { class: 'v-empty' }, items.length
         ? [h('b', { text: 'No items match these filters' }), 'Try clearing a filter or the search.']
-        : [h('b', { text: 'Your catalog is empty' }), 'Tap “+ Add Item” to upload photos or clips, or add a link-only reference. Everything stays in this browser.']);
+        : [h('b', { text: 'Your catalog is empty' }), 'Tap “+ Add Item” to upload photos or clips, or open Drive Cloud to import straight from your 10 TB Google Drive pool.']);
     } else {
       grid = h('div', { class: 'v-grid' }, shown.map(card));
     }
@@ -1428,8 +1484,9 @@
 
     root.appendChild(h('main', { class: 'v-main' }, [
       h('div', { class: 'v-h1' }, [
-        h('div', {}, [h('h2', { text: 'Catalog & Archive' }), h('div', { class: 'v-sub', text: 'Private · stored only in this browser' })]),
+        h('div', {}, [h('h2', { text: 'Catalog & Archive' }), h('div', { class: 'v-sub', text: 'Private · local IndexedDB + 10 TB Google Drive Cloud' })]),
         h('div', { class: 'v-actions' }, [
+          h('button', { type: 'button', class: 'v-btn small', text: '☁ Drive Cloud', onclick: function () { state.vaultTab = 'drive'; renderVault(); } }),
           h('button', { type: 'button', class: 'v-btn small', text: 'Albums', onclick: openAlbums }),
           h('button', { type: 'button', class: 'v-btn small', text: 'Settings & Backup', onclick: openSettings })
         ])
@@ -1451,7 +1508,8 @@
         tab('catalog', 'Catalog & Archive'),
         tab('status', 'Status & Insights'),
         tab('wheel', '365 Wheel'),
-        tab('post', 'Remote Post')
+        tab('post', 'Remote Post'),
+        tab('drive', 'Drive Cloud')
       ]),
       h('button', { type: 'button', class: 'v-lockbtn', onclick: lock, text: 'Hide / Lock' })
     ]);
@@ -2282,6 +2340,11 @@
       mime: '',
       size: 0,
       duration: 0,
+      driveFileId: '',
+      driveAccount: '',
+      driveSlot: '',
+      driveWebViewLink: '',
+      driveSize: 0,
       face: 'faceless',
       toy: false,
       appendCrossPromo: !!cfg.defaultCrossPromo,
@@ -2324,12 +2387,18 @@
     d.caption = item.caption || '';
     d.tags = item.tags || '';
     d.mediaUrl = item.link || item.sourceLink || '';
-    d.kind = item.blob ? (item.kind === 'video' ? 'video' : 'image') : (d.mediaUrl ? 'link' : 'none');
+    d.kind = (item.blob || item.driveFileId) ? (item.kind === 'video' ? 'video' : 'image') : (d.mediaUrl ? 'link' : 'none');
     d.blob = item.blob || null;
     d.thumb = item.thumb || null;
-    d.fileName = item.fileName || '';
+    d.fileName = item.fileName || item.driveName || '';
     d.mime = item.mime || '';
-    d.size = item.size || 0;
+    d.size = item.size || item.driveSize || 0;
+    d.duration = item.duration || 0;
+    d.driveFileId = item.driveFileId || '';
+    d.driveAccount = item.driveAccount || '';
+    d.driveSlot = item.driveSlot || '';
+    d.driveWebViewLink = item.driveWebViewLink || '';
+    d.driveSize = item.driveSize || 0;
     d.face = item.face === 'visible' ? 'visible' : 'faceless';
     d.toy = !!item.toy;
     d.catalogItemId = item.id || null;
@@ -2433,7 +2502,7 @@
   }
   function rpSaveDraft(desiredStatus, openAfter) {
     var d = rpEnsureDraft();
-    if (!d.title.trim() && !d.caption.trim() && !d.blob && !d.mediaUrl.trim()) {
+    if (!d.title.trim() && !d.caption.trim() && !d.blob && !d.driveFileId && !d.mediaUrl.trim()) {
       toast('Add a title, caption, link, or media file first.');
       return Promise.resolve(null);
     }
@@ -2445,13 +2514,18 @@
       caption: d.caption.trim(),
       tags: d.tags.trim(),
       mediaUrl: stSafeUrl(d.mediaUrl || ''),
-      kind: d.blob ? (d.kind === 'video' ? 'video' : 'image') : (d.mediaUrl.trim() ? 'link' : 'none'),
+      kind: (d.blob || d.driveFileId) ? (d.kind === 'video' ? 'video' : 'image') : (d.mediaUrl.trim() ? 'link' : 'none'),
       blob: d.blob || null,
       thumb: d.thumb || null,
       fileName: d.fileName || '',
       mime: d.mime || '',
-      size: d.size || 0,
+      size: d.size || d.driveSize || 0,
       duration: d.duration || 0,
+      driveFileId: d.driveFileId || '',
+      driveAccount: d.driveAccount || '',
+      driveSlot: d.driveSlot || '',
+      driveWebViewLink: d.driveWebViewLink || '',
+      driveSize: d.driveSize || 0,
       face: d.face === 'visible' ? 'visible' : 'faceless',
       toy: !!d.toy,
       appendCrossPromo: !!d.appendCrossPromo,
@@ -2506,27 +2580,36 @@
 
   /* ---------- Remote API / Webhook dispatch ---------- */
   function rpSendTelegram(post, feed, cfg, btn) {
-    if (!cfg.tgToken || !cfg.tgChat) { toast('Add your Telegram Bot Token & Chat ID in Remote Connections first.'); rpOpenConnections(); return; }
+    if (!cfg.tgToken || !cfg.tgChat) { toast('Add your Telegram Bot Token & Chat ID in Remote Connections first.'); rpOpenConnections(); return Promise.resolve(); }
     var pkt = rpBuildPacket(post, feed);
     var base = 'https://api.telegram.org/bot' + encodeURIComponent(cfg.tgToken.trim());
-    var isImg = post.blob && post.kind === 'image';
-    var isVid = post.blob && post.kind === 'video';
-    var fd = new FormData();
-    fd.append('chat_id', cfg.tgChat.trim());
-    var endpoint = '/sendMessage';
-    if (isImg) {
-      endpoint = '/sendPhoto';
-      fd.append('photo', post.blob, post.fileName || 'photo.jpg');
-      if (pkt.body) fd.append('caption', pkt.body.slice(0, 1024));
-    } else if (isVid) {
-      endpoint = '/sendVideo';
-      fd.append('video', post.blob, post.fileName || 'clip.mp4');
-      if (pkt.body) fd.append('caption', pkt.body.slice(0, 1024));
-    } else {
-      fd.append('text', (pkt.body || pkt.title || 'New post').slice(0, 4096));
-    }
-    if (btn) { btn.disabled = true; btn.textContent = 'Sending…'; }
-    return fetch(base + endpoint, { method: 'POST', body: fd }).then(function (r) {
+    if (btn) { btn.disabled = true; btn.textContent = 'Preparing…'; }
+    var blobP = post.blob ? Promise.resolve(post.blob) : (post.driveFileId ? (function () {
+      var sl = gdFindSlotByEmail(post.driveAccount);
+      if (!sl) return Promise.reject(new Error('Connect Google Drive in Drive Cloud to send Drive-backed media.'));
+      if (btn) btn.textContent = 'Pulling from Drive…';
+      return gdDownloadBlob(sl, post.driveFileId, post.mime);
+    })() : Promise.resolve(null));
+    return blobP.then(function (mediaBlob) {
+      var isImg = mediaBlob && post.kind === 'image';
+      var isVid = mediaBlob && post.kind === 'video';
+      var fd = new FormData();
+      fd.append('chat_id', cfg.tgChat.trim());
+      var endpoint = '/sendMessage';
+      if (isImg) {
+        endpoint = '/sendPhoto';
+        fd.append('photo', mediaBlob, post.fileName || 'photo.jpg');
+        if (pkt.body) fd.append('caption', pkt.body.slice(0, 1024));
+      } else if (isVid) {
+        endpoint = '/sendVideo';
+        fd.append('video', mediaBlob, post.fileName || 'clip.mp4');
+        if (pkt.body) fd.append('caption', pkt.body.slice(0, 1024));
+      } else {
+        fd.append('text', (pkt.body || pkt.title || 'New post').slice(0, 4096));
+      }
+      if (btn) btn.textContent = 'Sending…';
+      return fetch(base + endpoint, { method: 'POST', body: fd });
+    }).then(function (r) {
       return r.json().catch(function () { return { ok: false, description: 'HTTP ' + r.status }; });
     }).then(function (res) {
       if (!res || !res.ok) throw new Error((res && res.description) || 'Telegram rejected the request');
@@ -2776,6 +2859,13 @@
 
     var topActions = h('div', { class: 'v-detail-actions' }, [
       post.blob ? h('button', { type: 'button', class: 'v-btn small primary', text: 'Download Media', onclick: function () { downloadBlob(post.blob, post.fileName || (post.title || 'post')); } }) : null,
+      (!post.blob && post.driveFileId) ? h('button', { type: 'button', class: 'v-btn small primary', text: 'Download from Drive', onclick: function () {
+        var sl = gdFindSlotByEmail(post.driveAccount);
+        if (!sl) { toast('Connect Google Drive in Drive Cloud first.'); return; }
+        toast('Downloading from Google Drive…');
+        gdDownloadBlob(sl, post.driveFileId, post.mime).then(function (b) { downloadBlob(b, post.fileName || (post.title || 'post')); toast('Downloaded from Drive'); }).catch(function (e) { toast('Download failed: ' + (e && e.message || e)); });
+      } }) : null,
+      post.driveWebViewLink ? h('a', { class: 'v-btn small rp-alink', href: post.driveWebViewLink, target: '_blank', rel: 'noopener noreferrer', text: 'Open in Drive ↗' }) : null,
       shareBtn,
       h('button', { type: 'button', class: 'v-btn small', text: 'Copy Title', onclick: function () { copyText(post.title, 'Title'); } }),
       h('button', { type: 'button', class: 'v-btn small', text: 'Copy Caption', onclick: function () { copyText(post.caption, 'Caption'); } }),
@@ -2978,14 +3068,14 @@
     var mediaPrev = h('div', { class: 'rp-media-prev' });
     function paintMediaPrev() {
       mediaPrev.textContent = '';
-      if (d.blob) {
-        var u = rpTempUrl(d.thumb || d.blob);
-        var visual = d.kind === 'video' && !d.thumb
-          ? h('div', { class: 'rp-media-ph', text: '▶ VIDEO' })
-          : h('img', { src: u, alt: '' });
+      if (d.blob || d.driveFileId) {
+        var u = (d.thumb || d.blob) ? rpTempUrl(d.thumb || d.blob) : null;
+        var visual = u && !(d.kind === 'video' && !d.thumb)
+          ? h('img', { src: u, alt: '' })
+          : h('div', { class: 'rp-media-ph', text: d.kind === 'video' ? '▶ VIDEO' : '☁ DRIVE' });
         var infoLines = [
           h('b', { text: d.fileName || (d.kind === 'video' ? 'Video Clip' : 'Photo') }),
-          h('div', { class: 'rp-media-meta', text: [d.kind === 'video' ? 'Video' : 'Photo', d.size ? fmtBytes(d.size) : '', d.duration ? rpFmtDuration(d.duration) : ''].filter(Boolean).join(' · ') })
+          h('div', { class: 'rp-media-meta', text: [d.kind === 'video' ? 'Video' : 'Photo', d.size ? fmtBytes(d.size) : '', d.duration ? rpFmtDuration(d.duration) : '', d.driveFileId ? ('☁ Drive · ' + (d.driveAccount || 'Cloud')) : 'Local Browser'].filter(Boolean).join(' · ') })
         ];
         if (d.duration > 0) {
           var durHint = d.duration >= 300 ? '5+ min monetizable length (xHamster / Pornhub / xVideos)' : (d.duration >= 35 && d.duration <= 65 ? 'Ideal 40–60s RedGifs warm-up length' : 'Short teaser / vertical clip length');
@@ -2995,7 +3085,7 @@
           visual,
           h('div', { class: 'rp-media-info' }, infoLines),
           h('button', { type: 'button', class: 'v-btn small danger', text: 'Remove', onclick: function () {
-            d.blob = null; d.thumb = null; d.fileName = ''; d.mime = ''; d.size = 0; d.duration = 0; d.kind = d.mediaUrl ? 'link' : 'none'; d.catalogItemId = null;
+            d.blob = null; d.thumb = null; d.fileName = ''; d.mime = ''; d.size = 0; d.duration = 0; d.driveFileId = ''; d.driveAccount = ''; d.driveSlot = ''; d.driveWebViewLink = ''; d.driveSize = 0; d.kind = d.mediaUrl ? 'link' : 'none'; d.catalogItemId = null;
             paintMediaPrev();
           } })
         ]));
@@ -3004,6 +3094,7 @@
     function attachFile(file) {
       if (!file) return;
       d.blob = file;
+      d.driveFileId = ''; d.driveAccount = ''; d.driveSlot = ''; d.driveWebViewLink = ''; d.driveSize = 0;
       d.fileName = file.name || '';
       d.mime = file.type || '';
       d.size = file.size || 0;
@@ -3023,10 +3114,11 @@
     }
     fileIn.addEventListener('change', function () { if (fileIn.files && fileIn.files[0]) attachFile(fileIn.files[0]); fileIn.value = ''; });
     var drop = h('div', { class: 'v-drop rp-drop' }, [
-      h('p', { text: 'Upload a photo or video clip here, or pull one straight from your Catalog & Archive.' }),
+      h('p', { text: 'Upload a photo/video clip, pull from Catalog & Archive, or import straight from your 10 TB Google Drive.' }),
       h('div', { class: 'v-actions', style: 'justify-content:center' }, [
         h('button', { type: 'button', class: 'v-btn small primary', text: 'Upload Photo / Video', onclick: function () { fileIn.click(); } }),
-        h('button', { type: 'button', class: 'v-btn small', text: 'Pick from Catalog', onclick: rpOpenCatalogPicker })
+        h('button', { type: 'button', class: 'v-btn small', text: 'Pick from Catalog', onclick: rpOpenCatalogPicker }),
+        h('button', { type: 'button', class: 'v-btn small', text: '☁ Import from Drive', onclick: function () { gdOpenDrivePicker(); } })
       ]),
       fileIn
     ]);
@@ -3332,6 +3424,1209 @@
       ]),
       quickFeeds,
       h('p', { class: 'v-note', style: 'margin-top:16px', text: 'Private · drafts & uploaded media stay in this browser (IndexedDB). Marking a feed Posted automatically updates its Last Posted date in Status & Insights.' })
+    ]));
+  }
+
+  /* ---------- Google Drive 10 TB Cloud Storage, Sync, Import & Export ---------- */
+  var GD_CFG_KEY = 'kaidagod_vault_drive_v1';
+  var GD_TOK_KEY = 'kaidagod_vault_drive_tok_v1';
+  var GD_SCOPE = 'https://www.googleapis.com/auth/drive';
+  var GD_DEFAULT_VAULT_ID = '19MwcaP21lNaIBL7ezdvrcrnizhZU966Q';
+  var GD_DEFAULT_POSTING_ID = '1HZfJRmnL7Sk8vAp6E9lIJgPp5WGhDKkt';
+  var GD_CHUNK = 8 * 1024 * 1024; // 8 MB (multiple of 256 KB per Drive Resumable Upload spec)
+  var GD_SLOTS = [
+    { key: 'emperor', label: 'Emperor Drive (5 TB)', defaultEmail: 'kaidagodemperor@gmail.com' },
+    { key: 'studio',  label: 'Studio Drive (5 TB)',  defaultEmail: 'kaidagodstudio26@gmail.com' }
+  ];
+
+  var gdState = {
+    gisPromise: null,
+    browseSlot: 'emperor',
+    folderId: GD_DEFAULT_VAULT_ID,
+    folderName: '01_Media_Vault',
+    crumbs: [{ id: GD_DEFAULT_VAULT_ID, name: '01_Media_Vault' }],
+    mode: 'folder', // 'folder' | 'shared' | 'search'
+    mediaFilter: 'all', // 'all' | 'video' | 'image' | 'folder'
+    q: '',
+    files: [],
+    loading: false,
+    err: '',
+    selected: {},
+    busy: false
+  };
+
+  function gdDefaultCfg() {
+    return {
+      clientId: '',
+      routing: 'auto', // 'auto' | 'emperor' | 'studio'
+      rootFolderId: GD_DEFAULT_VAULT_ID,
+      postingFolderId: GD_DEFAULT_POSTING_ID,
+      autoOffloadOnAdd: true,
+      syncFileId: '',
+      syncSlot: '',
+      lastSyncAt: null,
+      accounts: {
+        emperor: { email: 'kaidagodemperor@gmail.com', name: '', quota: null },
+        studio:  { email: 'kaidagodstudio26@gmail.com', name: '', quota: null }
+      }
+    };
+  }
+  function gdCfgLoad() {
+    var base = gdDefaultCfg();
+    try {
+      var raw = JSON.parse(localStorage.getItem(GD_CFG_KEY) || 'null');
+      if (raw && typeof raw === 'object') {
+        Object.assign(base, raw);
+        base.accounts = Object.assign(gdDefaultCfg().accounts, raw.accounts || {});
+        GD_SLOTS.forEach(function (s) {
+          base.accounts[s.key] = Object.assign({ email: s.defaultEmail, name: '', quota: null }, base.accounts[s.key] || {});
+        });
+      }
+    } catch (e) {}
+    return base;
+  }
+  function gdCfgSave(cfg) {
+    try { localStorage.setItem(GD_CFG_KEY, JSON.stringify(cfg)); } catch (e) { toast('Could not save Drive settings'); }
+  }
+  function gdTokensLoad() {
+    try { return JSON.parse(sessionStorage.getItem(GD_TOK_KEY) || '{}') || {}; } catch (e) { return {}; }
+  }
+  function gdTokensSave(map) {
+    try { sessionStorage.setItem(GD_TOK_KEY, JSON.stringify(map)); } catch (e) {}
+  }
+  function gdActiveToken(slot) {
+    var map = gdTokensLoad();
+    var rec = map[slot];
+    if (!rec || !rec.accessToken) return null;
+    if (rec.expiresAt && Date.now() > rec.expiresAt - 60000) return null;
+    return rec.accessToken;
+  }
+  function gdConnectedSlots() {
+    return GD_SLOTS.map(function (s) { return s.key; }).filter(function (k) { return !!gdActiveToken(k); });
+  }
+  function gdSlotEmail(slot, cfg) {
+    var c = cfg || gdCfgLoad();
+    return (c.accounts && c.accounts[slot] && c.accounts[slot].email) || (slot === 'studio' ? 'kaidagodstudio26@gmail.com' : 'kaidagodemperor@gmail.com');
+  }
+  function gdSlotFreeBytes(slot, cfg) {
+    var c = cfg || gdCfgLoad();
+    var q = c.accounts && c.accounts[slot] && c.accounts[slot].quota;
+    if (!q || !q.limit) return 0;
+    return Math.max(0, Number(q.limit) - Number(q.usage || 0));
+  }
+  function gdPickSlot(preferredSlot) {
+    var cfg = gdCfgLoad();
+    var live = gdConnectedSlots();
+    if (!live.length) return null;
+    if (preferredSlot && live.indexOf(preferredSlot) >= 0) return preferredSlot;
+    if (cfg.routing && cfg.routing !== 'auto' && live.indexOf(cfg.routing) >= 0) return cfg.routing;
+    if (live.length === 1) return live[0];
+    // Auto route to whichever connected 5 TB account has the most free space
+    return gdSlotFreeBytes('studio', cfg) > gdSlotFreeBytes('emperor', cfg) ? 'studio' : 'emperor';
+  }
+  function gdFindSlotByEmail(email) {
+    if (!email) return gdPickSlot();
+    var cfg = gdCfgLoad();
+    var low = String(email).toLowerCase();
+    for (var i = 0; i < GD_SLOTS.length; i++) {
+      var k = GD_SLOTS[i].key;
+      if (gdSlotEmail(k, cfg).toLowerCase() === low && gdActiveToken(k)) return k;
+    }
+    return gdPickSlot();
+  }
+
+  function gdLoadGIS() {
+    if (window.google && window.google.accounts && window.google.accounts.oauth2) return Promise.resolve();
+    if (gdState.gisPromise) return gdState.gisPromise;
+    gdState.gisPromise = new Promise(function (resolve, reject) {
+      var s = document.createElement('script');
+      s.src = 'https://accounts.google.com/gsi/client';
+      s.async = true; s.defer = true;
+      s.onload = function () { resolve(); };
+      s.onerror = function () { gdState.gisPromise = null; reject(new Error('Could not load Google Sign-In script (check network or ad-blocker).')); };
+      document.head.appendChild(s);
+    });
+    return gdState.gisPromise;
+  }
+  function gdFetch(slot, url, opts) {
+    var tok = gdActiveToken(slot);
+    if (!tok) return Promise.reject(new Error('Google Drive (' + gdSlotEmail(slot) + ') is not connected. Tap Connect in Drive Cloud.'));
+    opts = Object.assign({}, opts || {});
+    var headers = Object.assign({}, opts.headers || {}, { Authorization: 'Bearer ' + tok });
+    opts.headers = headers;
+    return fetch(url, opts).then(function (r) {
+      if (r.status === 401) {
+        var map = gdTokensLoad(); delete map[slot]; gdTokensSave(map);
+        throw new Error('Google Drive session expired for ' + gdSlotEmail(slot) + '. Tap Connect to refresh.');
+      }
+      return r;
+    });
+  }
+  function gdRefreshAbout(slot) {
+    return gdFetch(slot, 'https://www.googleapis.com/drive/v3/about?fields=user(emailAddress,displayName),storageQuota(limit,usage,usageInDrive,usageInDriveTrash)')
+      .then(function (r) { return r.json().then(function (d) { if (!r.ok) throw new Error((d && d.error && d.error.message) || ('HTTP ' + r.status)); return d; }); })
+      .then(function (d) {
+        var cfg = gdCfgLoad();
+        if (!cfg.accounts[slot]) cfg.accounts[slot] = {};
+        if (d.user && d.user.emailAddress) cfg.accounts[slot].email = d.user.emailAddress;
+        if (d.user && d.user.displayName) cfg.accounts[slot].name = d.user.displayName;
+        if (d.storageQuota) {
+          cfg.accounts[slot].quota = {
+            limit: Number(d.storageQuota.limit || 0),
+            usage: Number(d.storageQuota.usage || 0),
+            usageInDrive: Number(d.storageQuota.usageInDrive || 0),
+            usageInDriveTrash: Number(d.storageQuota.usageInDriveTrash || 0),
+            checkedAt: Date.now()
+          };
+        }
+        gdCfgSave(cfg);
+        return cfg.accounts[slot];
+      });
+  }
+  function gdConnect(slot) {
+    var cfg = gdCfgLoad();
+    if (!cfg.clientId || !cfg.clientId.trim()) {
+      toast('Paste your Google OAuth Web Client ID in Setup first.');
+      return Promise.reject(new Error('Missing OAuth Client ID'));
+    }
+    var hint = gdSlotEmail(slot, cfg);
+    return gdLoadGIS().then(function () {
+      return new Promise(function (resolve, reject) {
+        try {
+          var tc = window.google.accounts.oauth2.initTokenClient({
+            client_id: cfg.clientId.trim(),
+            scope: GD_SCOPE,
+            hint: hint,
+            callback: function (resp) {
+              if (resp && resp.error) { reject(new Error(resp.error_description || resp.error)); return; }
+              if (!resp || !resp.access_token) { reject(new Error('No access token returned.')); return; }
+              var map = gdTokensLoad();
+              map[slot] = { accessToken: resp.access_token, expiresAt: Date.now() + (Number(resp.expires_in || 3600) * 1000) };
+              gdTokensSave(map);
+              resolve(resp.access_token);
+            },
+            error_callback: function (err) {
+              reject(new Error((err && err.message) || 'Google sign-in popup closed or blocked.'));
+            }
+          });
+          tc.requestAccessToken({ prompt: 'consent', login_hint: hint });
+        } catch (e) { reject(e); }
+      });
+    }).then(function () {
+      return gdRefreshAbout(slot);
+    }).then(function (acct) {
+      toast('Connected ' + (acct.email || hint));
+      gdState.browseSlot = slot;
+      if (state.vaultTab === 'drive') { renderVault(); gdBrowseLoad(); }
+      return acct;
+    }).catch(function (e) {
+      toast('Drive connect failed: ' + (e && e.message || e));
+      throw e;
+    });
+  }
+  function gdDisconnect(slot) {
+    var tok = gdActiveToken(slot);
+    var map = gdTokensLoad();
+    delete map[slot];
+    gdTokensSave(map);
+    if (tok && window.google && window.google.accounts && window.google.accounts.oauth2 && window.google.accounts.oauth2.revoke) {
+      try { window.google.accounts.oauth2.revoke(tok, function () {}); } catch (e) {}
+    }
+    toast('Disconnected ' + gdSlotEmail(slot));
+    if (state.vaultTab === 'drive') renderVault();
+  }
+
+  /* ---------- Drive Folder & Resumable Upload Helpers ---------- */
+  function gdEscQ(s) { return String(s || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'"); }
+  function gdEnsureFolder(slot, name, parentId) {
+    var q = "mimeType='application/vnd.google-apps.folder' and trashed=false and name='" + gdEscQ(name) + "'";
+    if (parentId) q += " and '" + gdEscQ(parentId) + "' in parents";
+    var url = 'https://www.googleapis.com/drive/v3/files?supportsAllDrives=true&includeItemsFromAllDrives=true&fields=files(id,name)&q=' + encodeURIComponent(q);
+    return gdFetch(slot, url).then(function (r) { return r.json(); }).then(function (d) {
+      if (d && d.files && d.files.length) return d.files[0].id;
+      var meta = { name: name, mimeType: 'application/vnd.google-apps.folder' };
+      if (parentId) meta.parents = [parentId];
+      return gdFetch(slot, 'https://www.googleapis.com/drive/v3/files?supportsAllDrives=true&fields=id,name', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json; charset=UTF-8' },
+        body: JSON.stringify(meta)
+      }).then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error((j && j.error && j.error.message) || ('HTTP ' + r.status)); return j.id; }); });
+    });
+  }
+  function gdUploadResumable(slot, blob, name, mime, parentId, onProgress, existingFileId) {
+    var type = mime || (blob && blob.type) || 'application/octet-stream';
+    var total = blob ? blob.size : 0;
+    var meta = { name: name || 'vault-file' };
+    if (!existingFileId && parentId) meta.parents = [parentId];
+    var initUrl = existingFileId
+      ? ('https://www.googleapis.com/upload/drive/v3/files/' + encodeURIComponent(existingFileId) + '?uploadType=resumable&supportsAllDrives=true&fields=id,name,mimeType,size,webViewLink,thumbnailLink')
+      : 'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&supportsAllDrives=true&fields=id,name,mimeType,size,webViewLink,thumbnailLink';
+    return gdFetch(slot, initUrl, {
+      method: existingFileId ? 'PATCH' : 'POST',
+      headers: {
+        'Content-Type': 'application/json; charset=UTF-8',
+        'X-Upload-Content-Type': type,
+        'X-Upload-Content-Length': String(total)
+      },
+      body: JSON.stringify(meta)
+    }).then(function (r) {
+      if (!r.ok) return r.text().then(function (t) { throw new Error('Upload init failed (HTTP ' + r.status + '): ' + t.slice(0, 140)); });
+      var loc = r.headers.get('Location') || r.headers.get('location');
+      if (!loc) throw new Error('Google Drive did not return a resumable upload session URL.');
+      if (total === 0) {
+        return fetch(loc, { method: 'PUT', headers: { 'Content-Type': type }, body: blob }).then(function (u) { return u.json(); });
+      }
+      var offset = 0;
+      function sendNext() {
+        var end = Math.min(offset + GD_CHUNK, total);
+        var slice = blob.slice(offset, end);
+        var hdrs = { 'Content-Type': type, 'Content-Range': 'bytes ' + offset + '-' + (end - 1) + '/' + total };
+        return fetch(loc, { method: 'PUT', headers: hdrs, body: slice }).then(function (res) {
+          if (res.status === 308) {
+            var rng = res.headers.get('Range');
+            if (rng) {
+              var m = rng.match(/bytes=0-(\d+)/);
+              offset = m ? (Number(m[1]) + 1) : end;
+            } else offset = end;
+            if (onProgress) onProgress(offset, total);
+            return sendNext();
+          }
+          return res.json().catch(function () { return null; }).then(function (j) {
+            if (!res.ok) throw new Error((j && j.error && j.error.message) || ('Upload chunk failed (HTTP ' + res.status + ')'));
+            if (onProgress) onProgress(total, total);
+            return j;
+          });
+        });
+      }
+      return sendNext();
+    });
+  }
+  function gdDownloadBlob(slot, fileId, fallbackMime) {
+    var url = 'https://www.googleapis.com/drive/v3/files/' + encodeURIComponent(fileId) + '?alt=media&supportsAllDrives=true';
+    return gdFetch(slot, url).then(function (r) {
+      if (!r.ok) throw new Error('Drive download failed (HTTP ' + r.status + ')');
+      return r.blob().then(function (b) { return (fallbackMime && !b.type) ? new Blob([b], { type: fallbackMime }) : b; });
+    });
+  }
+  function gdFetchThumbBlob(slot, link) {
+    if (!link) return Promise.resolve(null);
+    var big = link.replace(/=s\d+$/, '=s480');
+    return gdFetch(slot, big).then(function (r) { return r.ok ? r.blob() : null; }).catch(function () {
+      return fetch(big).then(function (r) { return r.ok ? r.blob() : null; }).catch(function () { return null; });
+    });
+  }
+  function gdListFiles(slot, opts) {
+    opts = opts || {};
+    var parts = ['trashed=false'];
+    if (opts.mode === 'shared') {
+      parts.push('sharedWithMe=true');
+    } else if (opts.mode === 'search' && opts.q) {
+      parts.push("name contains '" + gdEscQ(opts.q) + "'");
+    } else if (opts.folderId && opts.folderId !== 'root') {
+      parts.push("'" + gdEscQ(opts.folderId) + "' in parents");
+    } else {
+      parts.push("'root' in parents");
+    }
+    if (opts.mediaFilter === 'video') parts.push("mimeType contains 'video/'");
+    else if (opts.mediaFilter === 'image') parts.push("mimeType contains 'image/'");
+    else if (opts.mediaFilter === 'folder') parts.push("mimeType='application/vnd.google-apps.folder'");
+    if (opts.mode !== 'search' && opts.q) parts.push("name contains '" + gdEscQ(opts.q) + "'");
+    var url = 'https://www.googleapis.com/drive/v3/files?pageSize=60&supportsAllDrives=true&includeItemsFromAllDrives=true&orderBy=' +
+      encodeURIComponent('folder,modifiedTime desc') +
+      '&fields=' + encodeURIComponent('files(id,name,mimeType,size,modifiedTime,webViewLink,thumbnailLink,videoMediaMetadata,imageMediaMetadata)') +
+      '&q=' + encodeURIComponent(parts.join(' and '));
+    return gdFetch(slot, url).then(function (r) { return r.json().then(function (d) { if (!r.ok) throw new Error((d && d.error && d.error.message) || ('HTTP ' + r.status)); return d.files || []; }); });
+  }
+
+  /* ---------- Storage Booster: Offload & Direct-to-Drive Upload ---------- */
+  function gdLocalStorageStats() {
+    var catBlobs = state.items.filter(function (it) { return !!it.blob; });
+    var postBlobs = state.posts.filter(function (p) { return !!p.blob; });
+    var catDrive = state.items.filter(function (it) { return !!it.driveFileId; }).length;
+    var postDrive = state.posts.filter(function (p) { return !!p.driveFileId; }).length;
+    var localBytes = catBlobs.reduce(function (n, it) { return n + (it.blob.size || it.size || 0); }, 0) +
+                     postBlobs.reduce(function (n, p) { return n + (p.blob.size || p.size || 0); }, 0);
+    var cloudBytes = state.items.reduce(function (n, it) { return n + (it.driveFileId ? (it.driveSize || it.size || 0) : 0); }, 0) +
+                     state.posts.reduce(function (n, p) { return n + (p.driveFileId ? (p.driveSize || p.size || 0) : 0); }, 0);
+    return { catBlobs: catBlobs, postBlobs: postBlobs, localCount: catBlobs.length + postBlobs.length, localBytes: localBytes, cloudCount: catDrive + postDrive, cloudBytes: cloudBytes };
+  }
+  function gdOffloadCatalogItem(item, preferredSlot, onProgress) {
+    if (!item || !item.blob) return Promise.resolve(item);
+    var slot = gdPickSlot(preferredSlot);
+    if (!slot) return Promise.reject(new Error('Connect a Google Drive account first.'));
+    var cfg = gdCfgLoad();
+    var rootId = cfg.rootFolderId || GD_DEFAULT_VAULT_ID;
+    var album = albumName(item.albumId) || 'Unsorted';
+    var thumbP = item.thumb ? Promise.resolve(item.thumb) : makeThumb(item.blob).catch(function () { return null; });
+    return Promise.all([thumbP, gdEnsureFolder(slot, 'Vault_Media', rootId)])
+      .then(function (r) {
+        return gdEnsureFolder(slot, album, r[1]).then(function (albFid) { return { thumb: r[0], folderId: albFid }; });
+      })
+      .then(function (ctx) {
+        var fname = item.fileName || ((item.title || 'item').replace(/[^a-zA-Z0-9._ -]+/g, '_') + (item.kind === 'video' ? '.mp4' : '.jpg'));
+        return gdUploadResumable(slot, item.blob, fname, item.mime || item.blob.type, ctx.folderId, onProgress)
+          .then(function (file) {
+            var updated = Object.assign({}, item, {
+              blob: null,
+              thumb: ctx.thumb || item.thumb || null,
+              driveFileId: file.id,
+              driveAccount: gdSlotEmail(slot, cfg),
+              driveSlot: slot,
+              driveWebViewLink: file.webViewLink || ('https://drive.google.com/file/d/' + file.id + '/view'),
+              driveName: file.name || fname,
+              driveSize: Number(file.size || item.size || item.blob.size || 0),
+              size: Number(file.size || item.size || item.blob.size || 0),
+              driveSyncedAt: Date.now(),
+              updated: Date.now()
+            });
+            return put('items', updated).then(function () { dropUrls(item.id); return updated; });
+          });
+      });
+  }
+  function gdOffloadPostItem(post, preferredSlot, onProgress) {
+    if (!post || !post.blob) return Promise.resolve(post);
+    var slot = gdPickSlot(preferredSlot);
+    if (!slot) return Promise.reject(new Error('Connect a Google Drive account first.'));
+    var cfg = gdCfgLoad();
+    var rootId = cfg.rootFolderId || GD_DEFAULT_VAULT_ID;
+    var thumbP = post.thumb ? Promise.resolve(post.thumb) : makeThumb(post.blob).catch(function () { return null; });
+    return Promise.all([thumbP, gdEnsureFolder(slot, 'Vault_Media', rootId)])
+      .then(function (r) { return gdEnsureFolder(slot, 'Remote_Posts', r[1]).then(function (pfid) { return { thumb: r[0], folderId: pfid }; }); })
+      .then(function (ctx) {
+        var fname = post.fileName || ((post.title || 'post').replace(/[^a-zA-Z0-9._ -]+/g, '_') + (post.kind === 'video' ? '.mp4' : '.jpg'));
+        return gdUploadResumable(slot, post.blob, fname, post.mime || post.blob.type, ctx.folderId, onProgress)
+          .then(function (file) {
+            var updated = Object.assign({}, post, {
+              blob: null,
+              thumb: ctx.thumb || post.thumb || null,
+              driveFileId: file.id,
+              driveAccount: gdSlotEmail(slot, cfg),
+              driveSlot: slot,
+              driveWebViewLink: file.webViewLink || ('https://drive.google.com/file/d/' + file.id + '/view'),
+              driveName: file.name || fname,
+              driveSize: Number(file.size || post.size || post.blob.size || 0),
+              size: Number(file.size || post.size || post.blob.size || 0),
+              updated: Date.now()
+            });
+            return put('posts', updated).then(function () { dropUrls(post.id); return updated; });
+          });
+      });
+  }
+  function gdOffloadAllLocal(progressEl) {
+    if (gdState.busy) return;
+    var slot = gdPickSlot();
+    if (!slot) { toast('Connect at least one Google Drive account first.'); return; }
+    var st = gdLocalStorageStats();
+    var jobs = st.catBlobs.map(function (it) { return { type: 'item', rec: it }; })
+      .concat(st.postBlobs.map(function (p) { return { type: 'post', rec: p }; }));
+    if (!jobs.length) { toast('All media is already offloaded — 0 local blobs.'); return; }
+    gdState.busy = true;
+    var freed = 0, done = 0;
+    var chain = Promise.resolve();
+    jobs.forEach(function (j, idx) {
+      chain = chain.then(function () {
+        var sz = (j.rec.blob && j.rec.blob.size) || j.rec.size || 0;
+        var label = j.rec.title || j.rec.fileName || ('File ' + (idx + 1));
+        var onP = function (l, t) {
+          var pct = t ? Math.round(100 * l / t) : 100;
+          if (progressEl) progressEl.textContent = 'Offloading ' + (idx + 1) + '/' + jobs.length + ': ' + label + ' (' + pct + '%)';
+        };
+        onP(0, sz);
+        var chosen = gdPickSlot();
+        var run = j.type === 'item' ? gdOffloadCatalogItem(j.rec, chosen, onP) : gdOffloadPostItem(j.rec, chosen, onP);
+        return run.then(function () { freed += sz; done++; });
+      });
+    });
+    chain.then(function () {
+      return Promise.all([loadAll()].concat(gdConnectedSlots().map(function (s) { return gdRefreshAbout(s).catch(function () {}); })));
+    }).then(function () {
+      gdState.busy = false;
+      if (progressEl) progressEl.textContent = 'Offloaded ' + done + ' file' + (done === 1 ? '' : 's') + ' to Google Drive · Freed ' + fmtBytes(freed) + ' of browser storage!';
+      toast('Freed ' + fmtBytes(freed) + ' of browser storage');
+      renderVault();
+    }).catch(function (e) {
+      gdState.busy = false;
+      if (progressEl) progressEl.textContent = 'Offload stopped after ' + done + '/' + jobs.length + ': ' + (e && e.message || e);
+      toast('Offload error: ' + (e && e.message || e));
+      loadAll().then(renderVault);
+    });
+  }
+  function gdDirectUploadFiles(fileList, albumId, progressEl) {
+    var files = Array.prototype.slice.call(fileList || []);
+    if (!files.length) return;
+    var slot = gdPickSlot();
+    if (!slot) { toast('Connect a Google Drive account first to upload straight to 10 TB Drive.'); return; }
+    var cfg = gdCfgLoad();
+    var rootId = cfg.rootFolderId || GD_DEFAULT_VAULT_ID;
+    var alb = albumName(albumId) || 'Ready to Post';
+    gdState.busy = true;
+    var added = 0;
+    gdEnsureFolder(slot, 'Vault_Media', rootId)
+      .then(function (vm) { return gdEnsureFolder(slot, alb, vm); })
+      .then(function (albFid) {
+        var chain = Promise.resolve();
+        files.forEach(function (file, idx) {
+          chain = chain.then(function () {
+            var kind = /^video\//.test(file.type) ? 'video' : 'image';
+            if (progressEl) progressEl.textContent = 'Preparing thumbnail & uploading ' + (idx + 1) + '/' + files.length + ': ' + file.name;
+            return Promise.all([
+              makeThumb(file).catch(function () { return null; }),
+              kind === 'video' ? videoInfo(file).catch(function () { return { duration: 0 }; }) : Promise.resolve({ duration: 0 })
+            ]).then(function (meta) {
+              return gdUploadResumable(slot, file, file.name, file.type, albFid, function (l, t) {
+                var pct = t ? Math.round(100 * l / t) : 100;
+                if (progressEl) progressEl.textContent = 'Uploading ' + (idx + 1) + '/' + files.length + ' to ' + gdSlotEmail(slot, cfg) + ': ' + file.name + ' (' + pct + '%)';
+              }).then(function (df) {
+                var now = Date.now();
+                var item = Object.assign(defaults(), {
+                  id: uid(),
+                  kind: kind,
+                  title: file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ') || 'Untitled',
+                  albumId: albumId || (state.albums[0] ? state.albums[0].id : null),
+                  blob: null,
+                  thumb: meta[0],
+                  mime: file.type,
+                  size: file.size,
+                  fileName: file.name,
+                  duration: (meta[1] && meta[1].duration) || 0,
+                  driveFileId: df.id,
+                  driveAccount: gdSlotEmail(slot, cfg),
+                  driveSlot: slot,
+                  driveWebViewLink: df.webViewLink || ('https://drive.google.com/file/d/' + df.id + '/view'),
+                  driveName: df.name || file.name,
+                  driveSize: Number(df.size || file.size || 0),
+                  driveSyncedAt: now,
+                  created: now + idx,
+                  updated: now + idx
+                });
+                return put('items', item).then(function () { added++; });
+              });
+            });
+          });
+        });
+        return chain;
+      })
+      .then(function () { return Promise.all([loadAll(), gdRefreshAbout(slot).catch(function () {})]); })
+      .then(function () {
+        gdState.busy = false;
+        if (progressEl) progressEl.textContent = 'Uploaded ' + added + ' file' + (added === 1 ? '' : 's') + ' straight to Google Drive (0 MB heavy blobs in browser).';
+        toast('Uploaded ' + added + ' to Drive + Catalog');
+        renderVault();
+      })
+      .catch(function (e) {
+        gdState.busy = false;
+        if (progressEl) progressEl.textContent = 'Upload failed: ' + (e && e.message || e);
+        toast('Drive upload failed: ' + (e && e.message || e));
+      });
+  }
+
+  /* ---------- Full Vault Cloud Sync, Export & Import ---------- */
+  function gdPackVaultJSON(mode, progressEl) {
+    return loadAll().then(function () {
+      var out = {
+        format: 'kaidagod_vault_cloud_sync',
+        version: 2,
+        mode: mode || 'sync',
+        exported: new Date().toISOString(),
+        albums: state.albums,
+        items: [],
+        posts: [],
+        statusTracker: stLoad(),
+        wheel365: w365Load()
+      };
+      var chain = Promise.resolve();
+      state.items.forEach(function (it, i) {
+        chain = chain.then(function () {
+          var rec = {};
+          Object.keys(it).forEach(function (k) { if (k !== 'blob' && k !== 'thumb') rec[k] = it[k]; });
+          var p = Promise.resolve();
+          if (it.thumb) p = p.then(function () { return blobToDataURL(it.thumb); }).then(function (d) { rec.thumbData = d; });
+          if (mode === 'full' && it.blob) p = p.then(function () { return blobToDataURL(it.blob); }).then(function (d) { rec.blobData = d; });
+          return p.then(function () {
+            out.items.push(rec);
+            if (progressEl) progressEl.textContent = 'Packing catalog ' + (i + 1) + '/' + state.items.length + '…';
+          });
+        });
+      });
+      state.posts.forEach(function (pt, i) {
+        chain = chain.then(function () {
+          var rec = {};
+          Object.keys(pt).forEach(function (k) { if (k !== 'blob' && k !== 'thumb') rec[k] = pt[k]; });
+          var p = Promise.resolve();
+          if (pt.thumb) p = p.then(function () { return blobToDataURL(pt.thumb); }).then(function (d) { rec.thumbData = d; });
+          if (mode === 'full' && pt.blob) p = p.then(function () { return blobToDataURL(pt.blob); }).then(function (d) { rec.blobData = d; });
+          return p.then(function () {
+            out.posts.push(rec);
+            if (progressEl) progressEl.textContent = 'Packing posts ' + (i + 1) + '/' + state.posts.length + '…';
+          });
+        });
+      });
+      return chain.then(function () { return out; });
+    });
+  }
+  function gdMergeVaultJSON(data) {
+    if (!data || (data.format !== 'kaidagod_vault_cloud_sync' && data.format !== 'kaidagod_vault_backup')) {
+      throw new Error('Not a valid King Kai Vault sync or backup file.');
+    }
+    return loadAll().then(function () {
+      var byName = {}; state.albums.forEach(function (a) { byName[a.name.toLowerCase()] = a.id; });
+      var idMap = {}, newAlbums = [];
+      (data.albums || []).forEach(function (a) {
+        var ex = byName[(a.name || '').toLowerCase()];
+        if (ex) idMap[a.id] = ex;
+        else { var nid = uid(); idMap[a.id] = nid; newAlbums.push({ id: nid, name: a.name || 'Imported Album', order: state.albums.length + newAlbums.length, created: a.created || Date.now() }); }
+      });
+      var existingItems = {}; state.items.forEach(function (it) { existingItems[it.id] = it; });
+      var mergedItems = [], addedI = 0, updatedI = 0;
+      (data.items || []).forEach(function (r) {
+        var it = {};
+        Object.keys(r).forEach(function (k) { if (k !== 'thumbData' && k !== 'blobData') it[k] = r[k]; });
+        it.albumId = idMap[r.albumId] || r.albumId || null;
+        it.thumb = r.thumbData ? dataURLToBlob(r.thumbData) : null;
+        it.blob = r.blobData ? dataURLToBlob(r.blobData) : null;
+        var cur = existingItems[it.id];
+        if (cur) {
+          if ((it.updated || 0) >= (cur.updated || 0)) {
+            if (!it.blob && cur.blob) it.blob = cur.blob;
+            if (!it.thumb && cur.thumb) it.thumb = cur.thumb;
+            mergedItems.push(it); updatedI++;
+          }
+        } else { mergedItems.push(it); addedI++; }
+      });
+      var existingPosts = {}; state.posts.forEach(function (p) { existingPosts[p.id] = p; });
+      var mergedPosts = [], addedP = 0, updatedP = 0;
+      (data.posts || []).forEach(function (r) {
+        var pt = {};
+        Object.keys(r).forEach(function (k) { if (k !== 'thumbData' && k !== 'blobData') pt[k] = r[k]; });
+        pt.thumb = r.thumbData ? dataURLToBlob(r.thumbData) : null;
+        pt.blob = r.blobData ? dataURLToBlob(r.blobData) : null;
+        var cur = existingPosts[pt.id];
+        if (cur) {
+          if ((pt.updated || 0) >= (cur.updated || 0)) {
+            if (!pt.blob && cur.blob) pt.blob = cur.blob;
+            if (!pt.thumb && cur.thumb) pt.thumb = cur.thumb;
+            mergedPosts.push(pt); updatedP++;
+          }
+        } else { mergedPosts.push(pt); addedP++; }
+      });
+      return tx(['albums', 'items', 'posts'], 'readwrite', function (t) {
+        newAlbums.forEach(function (a) { t.objectStore('albums').put(a); });
+        mergedItems.forEach(function (it) { t.objectStore('items').put(it); });
+        mergedPosts.forEach(function (pt) { t.objectStore('posts').put(pt); });
+      }).then(function () {
+        if (data.statusTracker && Array.isArray(data.statusTracker.profiles)) {
+          var curSt = stLoad();
+          if ((data.statusTracker.overall && data.statusTracker.overall.updated || 0) >= (curSt.overall && curSt.overall.updated || 0)) {
+            stSave(data.statusTracker, false);
+          }
+        }
+        if (data.wheel365 && Array.isArray(data.wheel365.hist)) {
+          var curW = w365Load();
+          if ((data.wheel365.total || 0) >= (curW.total || 0)) w365Save(data.wheel365);
+        }
+        return loadAll().then(function () { return { addedI: addedI, updatedI: updatedI, addedP: addedP, updatedP: updatedP, albums: newAlbums.length }; });
+      });
+    });
+  }
+  function gdPushSync(progressEl) {
+    var slot = gdPickSlot('emperor');
+    if (!slot) { toast('Connect a Google Drive account first.'); return; }
+    var cfg = gdCfgLoad();
+    var rootId = cfg.rootFolderId || GD_DEFAULT_VAULT_ID;
+    gdState.busy = true;
+    gdPackVaultJSON('sync', progressEl)
+      .then(function (out) {
+        var blob = new Blob([JSON.stringify(out)], { type: 'application/json' });
+        if (progressEl) progressEl.textContent = 'Uploading Vault sync (' + fmtBytes(blob.size) + ') to Google Drive…';
+        return gdEnsureFolder(slot, 'Vault_Sync', rootId).then(function (syncFid) {
+          var q = "trashed=false and name='kaidagod-vault-sync.json' and '" + gdEscQ(syncFid) + "' in parents";
+          return gdFetch(slot, 'https://www.googleapis.com/drive/v3/files?supportsAllDrives=true&includeItemsFromAllDrives=true&fields=files(id)&q=' + encodeURIComponent(q))
+            .then(function (r) { return r.json(); })
+            .then(function (found) {
+              var existingId = (found && found.files && found.files[0] && found.files[0].id) || null;
+              return gdUploadResumable(slot, blob, 'kaidagod-vault-sync.json', 'application/json', syncFid, null, existingId);
+            });
+        });
+      })
+      .then(function (df) {
+        cfg.syncFileId = df.id;
+        cfg.syncSlot = slot;
+        cfg.lastSyncAt = Date.now();
+        gdCfgSave(cfg);
+        gdState.busy = false;
+        if (progressEl) progressEl.textContent = 'Synced to Google Drive (' + gdSlotEmail(slot, cfg) + ') at ' + new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+        toast('Vault synced to Google Drive');
+        renderVault();
+      })
+      .catch(function (e) {
+        gdState.busy = false;
+        if (progressEl) progressEl.textContent = 'Sync failed: ' + (e && e.message || e);
+        toast('Sync failed: ' + (e && e.message || e));
+      });
+  }
+  function gdPullSync(progressEl) {
+    var slot = gdPickSlot('emperor');
+    if (!slot) { toast('Connect a Google Drive account first.'); return; }
+    var cfg = gdCfgLoad();
+    var rootId = cfg.rootFolderId || GD_DEFAULT_VAULT_ID;
+    gdState.busy = true;
+    if (progressEl) progressEl.textContent = 'Looking for kaidagod-vault-sync.json in Google Drive…';
+    var q = "trashed=false and name='kaidagod-vault-sync.json'";
+    gdFetch(slot, 'https://www.googleapis.com/drive/v3/files?supportsAllDrives=true&includeItemsFromAllDrives=true&orderBy=modifiedTime%20desc&fields=files(id,name,modifiedTime)&q=' + encodeURIComponent(q))
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        if (!d || !d.files || !d.files.length) throw new Error('No kaidagod-vault-sync.json found in Drive yet. Run "Sync to Drive" first.');
+        var fid = d.files[0].id;
+        if (progressEl) progressEl.textContent = 'Downloading & merging Vault sync…';
+        return gdDownloadBlob(slot, fid, 'application/json').then(function (b) { return b.text(); }).then(function (txt) {
+          return gdMergeVaultJSON(JSON.parse(txt)).then(function (res) {
+            cfg.syncFileId = fid;
+            cfg.syncSlot = slot;
+            cfg.lastSyncAt = Date.now();
+            gdCfgSave(cfg);
+            return res;
+          });
+        });
+      })
+      .then(function (r) {
+        gdState.busy = false;
+        var summary = 'Pulled from Drive: +' + r.addedI + ' items (' + r.updatedI + ' updated), +' + r.addedP + ' posts (' + r.updatedP + ' updated).';
+        if (progressEl) progressEl.textContent = summary;
+        toast('Vault synced down from Drive');
+        renderVault();
+      })
+      .catch(function (e) {
+        gdState.busy = false;
+        if (progressEl) progressEl.textContent = 'Pull failed: ' + (e && e.message || e);
+        toast('Pull failed: ' + (e && e.message || e));
+      });
+  }
+  function gdExportSnapshotToDrive(mode, progressEl) {
+    var slot = gdPickSlot();
+    if (!slot) { toast('Connect a Google Drive account first.'); return; }
+    var cfg = gdCfgLoad();
+    var rootId = cfg.rootFolderId || GD_DEFAULT_VAULT_ID;
+    gdState.busy = true;
+    gdPackVaultJSON(mode, progressEl).then(function (out) {
+      var blob = new Blob([JSON.stringify(out)], { type: 'application/json' });
+      var fname = 'kaidagod-vault-' + (mode === 'full' ? 'full' : 'meta') + '-' + stamp() + '.json';
+      if (progressEl) progressEl.textContent = 'Uploading ' + fname + ' (' + fmtBytes(blob.size) + ') to Drive…';
+      return gdEnsureFolder(slot, 'Vault_Backups', rootId).then(function (bkFid) {
+        return gdUploadResumable(slot, blob, fname, 'application/json', bkFid, function (l, t) {
+          if (progressEl && t) progressEl.textContent = 'Uploading ' + fname + ' (' + Math.round(100 * l / t) + '%)…';
+        });
+      });
+    }).then(function (df) {
+      gdState.busy = false;
+      if (progressEl) progressEl.textContent = 'Exported backup "' + df.name + '" to ' + gdSlotEmail(slot, cfg);
+      toast('Exported backup to Google Drive');
+    }).catch(function (e) {
+      gdState.busy = false;
+      if (progressEl) progressEl.textContent = 'Export failed: ' + (e && e.message || e);
+      toast('Drive export failed: ' + (e && e.message || e));
+    });
+  }
+  function gdOpenDriveBackupsModal() {
+    var slot = gdPickSlot();
+    if (!slot) { toast('Connect a Google Drive account first.'); return; }
+    var list = h('div', { class: 'v-list' }, [h('div', { class: 'v-note', text: 'Searching Google Drive for Vault sync & backup files…' })]);
+    var prog = h('div', { class: 'v-progress' });
+    var ref = openSheet('Import / Restore from Google Drive', [list, prog], { wide: true });
+    var q = "trashed=false and (name contains 'kaidagod-vault' or name contains 'catalog-archive-backup') and mimeType='application/json'";
+    gdFetch(slot, 'https://www.googleapis.com/drive/v3/files?pageSize=30&supportsAllDrives=true&includeItemsFromAllDrives=true&orderBy=modifiedTime%20desc&fields=files(id,name,size,modifiedTime,webViewLink)&q=' + encodeURIComponent(q))
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        list.textContent = '';
+        var files = (d && d.files) || [];
+        if (!files.length) {
+          list.appendChild(h('div', { class: 'v-empty' }, [h('b', { text: 'No Drive backup files found' }), 'Use "Sync to Drive" or "Export Snapshot to Drive" first.']));
+          return;
+        }
+        files.forEach(function (f) {
+          list.appendChild(h('div', { class: 'v-li' }, [
+            h('div', { style: 'flex:1;min-width:0' }, [
+              h('div', { style: 'font-weight:600;overflow-wrap:anywhere', text: f.name }),
+              h('div', { class: 'v-note', text: [f.size ? fmtBytes(Number(f.size)) : '', f.modifiedTime ? rpFmtDateTime(f.modifiedTime) : ''].filter(Boolean).join(' · ') })
+            ]),
+            h('button', { type: 'button', class: 'v-btn small primary', text: 'Import & Merge', onclick: function () {
+              prog.textContent = 'Downloading ' + f.name + '…';
+              gdDownloadBlob(slot, f.id, 'application/json').then(function (b) { return b.text(); }).then(function (txt) {
+                return gdMergeVaultJSON(JSON.parse(txt));
+              }).then(function (r) {
+                prog.textContent = 'Imported: +' + r.addedI + ' items (' + r.updatedI + ' updated), +' + r.addedP + ' posts.';
+                toast('Imported backup from Google Drive');
+                renderVault();
+              }).catch(function (e) { prog.textContent = 'Import failed: ' + (e && e.message || e); });
+            } })
+          ]));
+        });
+      })
+      .catch(function (e) { list.textContent = ''; list.appendChild(h('div', { class: 'v-err', text: 'Could not list Drive backups: ' + (e && e.message || e) })); });
+  }
+
+  /* ---------- Import Drive Files into Catalog or Remote Post ---------- */
+  function gdImportFilesToCatalog(driveFiles, slot, albumId, progressEl) {
+    if (!driveFiles.length) return Promise.resolve(0);
+    var cfg = gdCfgLoad();
+    var email = gdSlotEmail(slot, cfg);
+    var existingByDriveId = {};
+    state.items.forEach(function (it) { if (it.driveFileId) existingByDriveId[it.driveFileId] = it; });
+    var added = 0, skipped = 0;
+    var chain = Promise.resolve();
+    driveFiles.forEach(function (f, idx) {
+      chain = chain.then(function () {
+        if (existingByDriveId[f.id]) { skipped++; return; }
+        if (progressEl) progressEl.textContent = 'Importing ' + (idx + 1) + '/' + driveFiles.length + ': ' + f.name + '…';
+        var isVid = /^video\//.test(f.mimeType || '');
+        return gdFetchThumbBlob(slot, f.thumbnailLink).then(function (thumb) {
+          var now = Date.now();
+          var dur = (f.videoMediaMetadata && f.videoMediaMetadata.durationMillis) ? (Number(f.videoMediaMetadata.durationMillis) / 1000) : 0;
+          var item = Object.assign(defaults(), {
+            id: uid(),
+            kind: isVid ? 'video' : 'image',
+            title: (f.name || 'Drive Item').replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' '),
+            albumId: albumId || (state.albums[0] ? state.albums[0].id : null),
+            blob: null,
+            thumb: thumb,
+            mime: f.mimeType || '',
+            size: Number(f.size || 0),
+            fileName: f.name || '',
+            duration: dur,
+            driveFileId: f.id,
+            driveAccount: email,
+            driveSlot: slot,
+            driveWebViewLink: f.webViewLink || ('https://drive.google.com/file/d/' + f.id + '/view'),
+            driveName: f.name || '',
+            driveSize: Number(f.size || 0),
+            driveSyncedAt: now,
+            created: now + idx,
+            updated: now + idx
+          });
+          return put('items', item).then(function () { added++; });
+        });
+      });
+    });
+    return chain.then(loadAll).then(function () {
+      var msg = 'Imported ' + added + ' Drive file' + (added === 1 ? '' : 's') + ' to Catalog (0 MB local blobs)' + (skipped ? ' · ' + skipped + ' already in Catalog' : '');
+      if (progressEl) progressEl.textContent = msg;
+      toast('Imported ' + added + ' from Drive');
+      return added;
+    });
+  }
+  function gdSendDriveFileToPost(f, slot) {
+    var cfg = gdCfgLoad();
+    var email = gdSlotEmail(slot, cfg);
+    var isVid = /^video\//.test(f.mimeType || '');
+    gdFetchThumbBlob(slot, f.thumbnailLink).then(function (thumb) {
+      var d = rpEmptyDraft();
+      d.title = (f.name || 'Drive Post').replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ');
+      d.kind = isVid ? 'video' : 'image';
+      d.blob = null;
+      d.thumb = thumb;
+      d.fileName = f.name || '';
+      d.mime = f.mimeType || '';
+      d.size = Number(f.size || 0);
+      d.duration = (f.videoMediaMetadata && f.videoMediaMetadata.durationMillis) ? (Number(f.videoMediaMetadata.durationMillis) / 1000) : 0;
+      d.driveFileId = f.id;
+      d.driveAccount = email;
+      d.driveSlot = slot;
+      d.driveWebViewLink = f.webViewLink || ('https://drive.google.com/file/d/' + f.id + '/view');
+      d.driveSize = Number(f.size || 0);
+      rpDraft = d;
+      rpView.composerOpen = true;
+      state.vaultTab = 'post';
+      renderVault();
+      toast('Loaded "' + f.name + '" from Google Drive into Remote Post');
+    });
+  }
+
+  /* ---------- Drive Picker Modal (for Remote Post) ---------- */
+  function gdOpenDrivePicker(onSelect) {
+    var slot = gdPickSlot(gdState.browseSlot);
+    if (!slot) {
+      toast('Connect a Google Drive account in the Drive Cloud tab first.');
+      state.vaultTab = 'drive';
+      renderVault();
+      return;
+    }
+    var curSlot = slot, curFolder = GD_DEFAULT_POSTING_ID, curMode = 'folder', curQ = '';
+    var list = h('div', { class: 'rp-pick-grid' });
+    var status = h('div', { class: 'v-note', text: 'Loading files from Google Drive…' });
+    var search = h('input', { class: 'v-search', type: 'search', placeholder: 'Search videos or photos across Google Drive…' });
+    var ref = null;
+    function load() {
+      list.textContent = '';
+      status.textContent = 'Loading from ' + gdSlotEmail(curSlot) + '…';
+      gdListFiles(curSlot, { folderId: curFolder, mode: curQ ? 'search' : curMode, q: curQ, mediaFilter: 'all' }).then(function (files) {
+        status.textContent = files.length + ' items in ' + gdSlotEmail(curSlot);
+        if (!files.length) { list.appendChild(h('div', { class: 'v-empty', style: 'grid-column:1/-1' }, [h('b', { text: 'No files here' }), 'Try another folder or search.'])); return; }
+        files.forEach(function (f) {
+          var isFolder = f.mimeType === 'application/vnd.google-apps.folder';
+          var isVid = /^video\//.test(f.mimeType || '');
+          var isImg = /^image\//.test(f.mimeType || '');
+          if (!isFolder && !isVid && !isImg) return;
+          list.appendChild(h('button', { type: 'button', class: 'rp-pick-card', onclick: function () {
+            if (isFolder) { curFolder = f.id; curMode = 'folder'; curQ = ''; search.value = ''; load(); return; }
+            if (ref) ref.close();
+            if (onSelect) onSelect(f, curSlot);
+            else gdSendDriveFileToPost(f, curSlot);
+          } }, [
+            h('div', { class: 'rp-pick-thumb' }, [h('span', { text: isFolder ? '📁' : (isVid ? '▶ VID' : '🖼 IMG') })]),
+            h('div', { class: 'rp-pick-info' }, [
+              h('b', { text: f.name }),
+              h('div', { class: 'v-pills' }, [
+                h('span', { class: 'v-pill', text: isFolder ? 'Open Folder' : (isVid ? 'Video' : 'Photo') }),
+                f.size ? h('span', { class: 'v-pill', text: fmtBytes(Number(f.size)) }) : null
+              ])
+            ])
+          ]));
+        });
+      }).catch(function (e) { status.textContent = 'Error: ' + (e && e.message || e); });
+    }
+    var quickBar = h('div', { class: 'v-frow' }, [
+      h('button', { type: 'button', class: 'v-chip', text: 'Mature Vault — Posting', onclick: function () { curFolder = GD_DEFAULT_POSTING_ID; curMode = 'folder'; curQ = ''; search.value = ''; load(); } }),
+      h('button', { type: 'button', class: 'v-chip', text: '01_Media_Vault', onclick: function () { curFolder = GD_DEFAULT_VAULT_ID; curMode = 'folder'; curQ = ''; search.value = ''; load(); } }),
+      h('button', { type: 'button', class: 'v-chip', text: 'My Drive', onclick: function () { curFolder = 'root'; curMode = 'folder'; curQ = ''; search.value = ''; load(); } }),
+      h('button', { type: 'button', class: 'v-chip', text: 'Shared with Me', onclick: function () { curMode = 'shared'; curQ = ''; search.value = ''; load(); } })
+    ].concat(gdConnectedSlots().map(function (k) {
+      return h('button', { type: 'button', class: 'v-chip' + (k === curSlot ? ' on' : ''), text: gdSlotEmail(k).split('@')[0], onclick: function () { curSlot = k; load(); } });
+    })));
+    var searchTimer = null;
+    search.addEventListener('input', function () {
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(function () { curQ = search.value.trim(); load(); }, 350);
+    });
+    ref = openSheet('Import Media from Google Drive', [quickBar, search, status, list], { wide: true });
+    load();
+  }
+
+  /* ---------- Drive Cloud Tab Browser Loader ---------- */
+  function gdBrowseLoad() {
+    var slot = gdActiveToken(gdState.browseSlot) ? gdState.browseSlot : gdPickSlot();
+    if (!slot) { gdState.files = []; gdState.err = ''; gdState.loading = false; return; }
+    gdState.browseSlot = slot;
+    gdState.loading = true;
+    gdState.err = '';
+    gdState.selected = {};
+    if (state.vaultTab === 'drive') renderVault();
+    gdListFiles(slot, { folderId: gdState.folderId, mode: gdState.q ? 'search' : gdState.mode, q: gdState.q, mediaFilter: gdState.mediaFilter })
+      .then(function (files) { gdState.files = files; gdState.loading = false; if (state.vaultTab === 'drive') renderVault(); })
+      .catch(function (e) { gdState.err = (e && e.message) || String(e); gdState.loading = false; if (state.vaultTab === 'drive') renderVault(); });
+  }
+
+  /* ---------- Render Drive Cloud Tab ---------- */
+  function renderDriveTab(root) {
+    var cfg = gdCfgLoad();
+    var liveSlots = gdConnectedSlots();
+    var localSt = gdLocalStorageStats();
+    root.appendChild(vaultRevealActiveTab(vaultTopBar('drive')));
+
+    // Combined 10 TB pool calculation
+    var empQ = cfg.accounts.emperor && cfg.accounts.emperor.quota;
+    var stuQ = cfg.accounts.studio && cfg.accounts.studio.quota;
+    var totalLimit = (empQ ? Number(empQ.limit || 0) : 5 * 1024 * 1024 * 1024 * 1024) + (stuQ ? Number(stuQ.limit || 0) : 5 * 1024 * 1024 * 1024 * 1024);
+    var totalUsed = (empQ ? Number(empQ.usage || 0) : 0) + (stuQ ? Number(stuQ.usage || 0) : 0);
+    var hasLiveQuota = !!(empQ || stuQ);
+    var totalFree = Math.max(0, totalLimit - totalUsed);
+
+    var stats = h('div', { class: 'v-stats gd-stats' }, [
+      stat(hasLiveQuota ? fmtBytes(totalFree) : '10.00 TB', 'Cloud Pool Free', true),
+      stat(liveSlots.length + ' / 2', 'Drives Connected'),
+      stat(String(localSt.cloudCount), 'Drive-Backed Items'),
+      stat(fmtBytes(localSt.localBytes), 'Local Blobs (Offloadable)'),
+      stat(cfg.lastSyncAt ? rpFmtDateTime(cfg.lastSyncAt) : 'Not Synced', 'Last Cloud Sync')
+    ]);
+
+    /* ---- Combined Pool & Two 5 TB Account Cards ---- */
+    var poolPct = hasLiveQuota && totalLimit ? Math.min(100, Math.round(100 * totalUsed / totalLimit)) : 0;
+    var acctCards = GD_SLOTS.map(function (s) {
+      var a = cfg.accounts[s.key] || { email: s.defaultEmail };
+      var connected = !!gdActiveToken(s.key);
+      var q = a.quota;
+      var lim = q && q.limit ? Number(q.limit) : (5 * 1024 * 1024 * 1024 * 1024);
+      var use = q ? Number(q.usage || 0) : 0;
+      var free = Math.max(0, lim - use);
+      var pct = q && lim ? Math.min(100, Math.round(100 * use / lim)) : 0;
+      return h('div', { class: 'gd-acct' + (connected ? ' live' : '') }, [
+        h('div', { class: 'gd-acct-head' }, [
+          h('div', {}, [
+            h('b', { text: s.label }),
+            h('div', { class: 'gd-acct-email', text: a.email || s.defaultEmail })
+          ]),
+          h('span', { class: 'gd-pill' + (connected ? ' on' : ''), text: connected ? 'Connected' : 'Signed Out' })
+        ]),
+        h('div', { class: 'gd-bar' }, [h('i', { style: 'width:' + pct + '%' })]),
+        h('div', { class: 'gd-acct-meta', text: q ? (fmtBytes(use) + ' used of ' + fmtBytes(lim) + ' · ' + fmtBytes(free) + ' free') : '5.00 TB slot · connect to load live quota' }),
+        h('div', { class: 'gd-acct-actions' }, [
+          h('button', { type: 'button', class: 'v-btn small ' + (connected ? '' : 'primary'), text: connected ? 'Refresh Quota' : 'Connect Google Drive', onclick: function () {
+            if (connected) { gdRefreshAbout(s.key).then(function () { toast('Quota refreshed'); renderVault(); }).catch(function (e) { toast(e.message || e); }); }
+            else gdConnect(s.key);
+          } }),
+          connected ? h('button', { type: 'button', class: 'v-btn small', text: 'Browse Drive', onclick: function () { gdState.browseSlot = s.key; gdBrowseLoad(); } }) : null,
+          connected ? h('button', { type: 'button', class: 'v-btn small danger', text: 'Disconnect', onclick: function () { gdDisconnect(s.key); } }) : null
+        ])
+      ]);
+    });
+
+    var routingSeg = segmented([
+      { value: 'auto', label: 'Auto (Most Free Space)' },
+      { value: 'emperor', label: 'Emperor (5 TB)' },
+      { value: 'studio', label: 'Studio (5 TB)' }
+    ], cfg.routing || 'auto', function (v) { cfg.routing = v; gdCfgSave(cfg); toast('Upload routing: ' + v); });
+
+    var browserMemNote = h('div', { class: 'v-note', text: 'Checking browser IndexedDB storage…' });
+    if (navigator.storage && navigator.storage.estimate) {
+      navigator.storage.estimate().then(function (e) {
+        browserMemNote.textContent = 'Browser local memory: ' + fmtBytes(e.usage || 0) + ' used of ' + fmtBytes(e.quota || 0) + ' device quota · ' + localSt.localCount + ' local media file' + (localSt.localCount === 1 ? '' : 's') + ' (' + fmtBytes(localSt.localBytes) + ') can be offloaded to Google Drive.';
+      });
+    } else {
+      browserMemNote.textContent = localSt.localCount + ' local media files (' + fmtBytes(localSt.localBytes) + ') ready to offload to Google Drive.';
+    }
+
+    var poolSection = h('section', { class: 'gd-card gd-hero', 'aria-label': '10 TB Google Drive Storage Pool' }, [
+      h('div', { class: 'gd-sec-head' }, [
+        h('div', {}, [
+          h('h3', { text: '10 TB Multi-Account Storage Pool' }),
+          h('div', { class: 'v-sub', text: hasLiveQuota ? (fmtBytes(totalUsed) + ' used across both accounts · ' + fmtBytes(totalFree) + ' free out of ' + fmtBytes(totalLimit)) : 'Connect both 5 TB personal Google accounts to pool storage, sync, import & offload' })
+        ]),
+        h('div', { class: 'v-actions' }, [
+          h('a', { class: 'v-btn small rp-alink', href: 'https://drive.google.com/drive/folders/' + encodeURIComponent(cfg.rootFolderId || GD_DEFAULT_VAULT_ID), target: '_blank', rel: 'noopener noreferrer', text: 'Open 01_Media_Vault ↗' }),
+          h('a', { class: 'v-btn small rp-alink', href: 'https://drive.google.com/drive/folders/' + encodeURIComponent(cfg.postingFolderId || GD_DEFAULT_POSTING_ID), target: '_blank', rel: 'noopener noreferrer', text: 'Open Posting Folder ↗' })
+        ])
+      ]),
+      h('div', { class: 'gd-bar big' }, [h('i', { style: 'width:' + poolPct + '%' })]),
+      h('div', { class: 'gd-accts' }, acctCards),
+      field('Upload Routing Strategy (10 TB Spillover)', routingSeg),
+      browserMemNote
+    ]);
+
+    /* ---- Storage Booster (Offload + Direct-to-Drive Upload) ---- */
+    var boostProg = h('div', { class: 'v-progress' });
+    var directFileIn = h('input', { type: 'file', accept: 'image/*,video/*', multiple: true, style: 'display:none' });
+    var directAlbumSel = selectEl(albumOptions(), state.albums[0] ? state.albums[0].id : null);
+    directFileIn.addEventListener('change', function () {
+      if (directFileIn.files && directFileIn.files.length) gdDirectUploadFiles(directFileIn.files, directAlbumSel.value, boostProg);
+      directFileIn.value = '';
+    });
+    var boostDrop = h('div', { class: 'v-drop rp-drop' }, [
+      h('p', { text: 'Upload huge 4K / 5+ min videos straight into your 10 TB Google Drive pool. Only a tiny ~30 KB preview stays in browser storage!' }),
+      h('div', { class: 'gd-direct-row' }, [
+        h('div', { class: 'gd-alb-wrap' }, [h('span', { class: 'st-lbl', text: 'Target Catalog Album' }), directAlbumSel]),
+        h('button', { type: 'button', class: 'v-btn small primary', text: 'Upload Straight to 10 TB Drive', onclick: function () { directFileIn.click(); } }),
+        h('button', { type: 'button', class: 'v-btn small', text: localSt.localCount ? ('Offload ' + localSt.localCount + ' Local File' + (localSt.localCount === 1 ? '' : 's') + ' (' + fmtBytes(localSt.localBytes) + ')') : 'All Local Media Offloaded ✓', disabled: !localSt.localCount, onclick: function () { gdOffloadAllLocal(boostProg); } })
+      ]),
+      directFileIn
+    ]);
+    boostDrop.addEventListener('dragover', function (e) { e.preventDefault(); boostDrop.classList.add('over'); });
+    boostDrop.addEventListener('dragleave', function () { boostDrop.classList.remove('over'); });
+    boostDrop.addEventListener('drop', function (e) { e.preventDefault(); boostDrop.classList.remove('over'); if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) gdDirectUploadFiles(e.dataTransfer.files, directAlbumSel.value, boostProg); });
+
+    var boostSection = h('section', { class: 'gd-card', 'aria-label': 'Storage Booster' }, [
+      h('div', { class: 'gd-sec-head' }, [
+        h('div', {}, [
+          h('h3', { text: 'Storage Booster · Offload & Direct Cloud Upload' }),
+          h('div', { class: 'v-sub', text: 'Bypass browser IndexedDB ceilings with 8 MB chunked resumable uploads straight to Google Drive' })
+        ])
+      ]),
+      boostDrop,
+      boostProg
+    ]);
+
+    /* ---- Cloud Sync, Export & Import ---- */
+    var syncProg = h('div', { class: 'v-progress' });
+    var syncSection = h('section', { class: 'gd-card', 'aria-label': 'Cloud Sync, Export and Import' }, [
+      h('div', { class: 'gd-sec-head' }, [
+        h('div', {}, [
+          h('h3', { text: 'Vault Cloud Sync, Export & Import' }),
+          h('div', { class: 'v-sub', text: 'Keep Catalog, Drive-backed media pointers, Status & Insights, Remote Post drafts, and 365 Wheel in sync across iPad, phone & desktop' })
+        ])
+      ]),
+      h('div', { class: 'v-actions' }, [
+        h('button', { type: 'button', class: 'v-btn small primary', text: '☁ Sync Vault to Drive', onclick: function () { gdPushSync(syncProg); } }),
+        h('button', { type: 'button', class: 'v-btn small', text: '↓ Pull & Merge from Drive', onclick: function () { gdPullSync(syncProg); } }),
+        h('button', { type: 'button', class: 'v-btn small', text: 'Export Snapshot (Metadata + Drive Links)', onclick: function () { gdExportSnapshotToDrive('metadata', syncProg); } }),
+        h('button', { type: 'button', class: 'v-btn small', text: 'Export Full Snapshot (+ Local Blobs)', onclick: function () { gdExportSnapshotToDrive('full', syncProg); } }),
+        h('button', { type: 'button', class: 'v-btn small', text: 'Restore Snapshot from Drive', onclick: gdOpenDriveBackupsModal })
+      ]),
+      syncProg
+    ]);
+
+    /* ---- Unified Google Drive Browser & Importer ---- */
+    var browseProg = h('div', { class: 'v-progress' });
+    var browseImportAlb = selectEl(albumOptions(), state.albums[0] ? state.albums[0].id : null);
+    var selectedIds = Object.keys(gdState.selected).filter(function (k) { return gdState.selected[k]; });
+    var browseSearch = h('input', { class: 'v-search st-search', type: 'search', placeholder: 'Search files & folders in Google Drive…', value: gdState.q, 'aria-label': 'Search Google Drive' });
+    var bTimer = null;
+    browseSearch.addEventListener('input', function () {
+      gdState.q = browseSearch.value.trim();
+      clearTimeout(bTimer);
+      bTimer = setTimeout(gdBrowseLoad, 400);
+    });
+
+    var slotTabs = h('div', { class: 'v-frow' }, [h('span', { class: 'v-flabel', text: 'Account' })].concat(
+      GD_SLOTS.map(function (s) {
+        var live = !!gdActiveToken(s.key);
+        return h('button', { type: 'button', class: 'v-chip' + (gdState.browseSlot === s.key ? ' on' : ''), text: gdSlotEmail(s.key, cfg) + (live ? ' ✓' : ''), onclick: function () {
+          gdState.browseSlot = s.key;
+          if (!live) { gdConnect(s.key); return; }
+          gdBrowseLoad();
+        } });
+      })
+    ));
+    var jumpRow = h('div', { class: 'v-frow' }, [
+      h('span', { class: 'v-flabel', text: 'Folders' }),
+      h('button', { type: 'button', class: 'v-chip' + (gdState.mode === 'folder' && gdState.folderId === (cfg.rootFolderId || GD_DEFAULT_VAULT_ID) ? ' on' : ''), text: '01_Media_Vault', onclick: function () {
+        var id = cfg.rootFolderId || GD_DEFAULT_VAULT_ID;
+        gdState.mode = 'folder'; gdState.folderId = id; gdState.folderName = '01_Media_Vault'; gdState.crumbs = [{ id: id, name: '01_Media_Vault' }]; gdState.q = ''; gdBrowseLoad();
+      } }),
+      h('button', { type: 'button', class: 'v-chip' + (gdState.mode === 'folder' && gdState.folderId === (cfg.postingFolderId || GD_DEFAULT_POSTING_ID) ? ' on' : ''), text: 'Mature Vault — Posting', onclick: function () {
+        var id = cfg.postingFolderId || GD_DEFAULT_POSTING_ID;
+        gdState.mode = 'folder'; gdState.folderId = id; gdState.folderName = 'Kai King Mature Vault — Posting'; gdState.crumbs = [{ id: id, name: 'Kai King Mature Vault — Posting' }]; gdState.q = ''; gdBrowseLoad();
+      } }),
+      h('button', { type: 'button', class: 'v-chip' + (gdState.mode === 'folder' && gdState.folderId === 'root' ? ' on' : ''), text: 'My Drive Root', onclick: function () {
+        gdState.mode = 'folder'; gdState.folderId = 'root'; gdState.folderName = 'My Drive'; gdState.crumbs = [{ id: 'root', name: 'My Drive' }]; gdState.q = ''; gdBrowseLoad();
+      } }),
+      h('button', { type: 'button', class: 'v-chip' + (gdState.mode === 'shared' ? ' on' : ''), text: 'Shared with Me', onclick: function () {
+        gdState.mode = 'shared'; gdState.crumbs = [{ id: 'shared', name: 'Shared with Me' }]; gdState.q = ''; gdBrowseLoad();
+      } })
+    ]);
+    var typeRow = h('div', { class: 'v-frow' }, [h('span', { class: 'v-flabel', text: 'Filter' })].concat(
+      [{ id: 'all', label: 'All' }, { id: 'video', label: 'Videos' }, { id: 'image', label: 'Photos' }, { id: 'folder', label: 'Folders' }].map(function (f) {
+        return h('button', { type: 'button', class: 'v-chip' + (gdState.mediaFilter === f.id ? ' on' : ''), text: f.label, onclick: function () { gdState.mediaFilter = f.id; gdBrowseLoad(); } });
+      })
+    ));
+    var crumbsBar = h('div', { class: 'gd-crumbs' }, gdState.crumbs.map(function (c, i) {
+      return h('button', { type: 'button', class: 'gd-crumb', text: (i > 0 ? '› ' : '') + c.name, onclick: function () {
+        gdState.crumbs = gdState.crumbs.slice(0, i + 1);
+        gdState.folderId = c.id;
+        gdState.mode = c.id === 'shared' ? 'shared' : 'folder';
+        gdState.q = '';
+        gdBrowseLoad();
+      } });
+    }));
+
+    var browserList = h('div', { class: 'gd-files' });
+    if (!liveSlots.length) {
+      browserList.appendChild(h('div', { class: 'v-empty' }, [
+        h('b', { text: 'Connect a Google Drive account to browse & import' }),
+        'Once connected, you can browse 01_Media_Vault, Mature Vault — Posting, Shared with Me, and all 10 TB across both accounts directly here.'
+      ]));
+    } else if (gdState.loading) {
+      browserList.appendChild(h('div', { class: 'v-empty' }, [h('b', { text: 'Loading Google Drive…' }), 'Reading ' + gdSlotEmail(gdState.browseSlot, cfg)]));
+    } else if (gdState.err) {
+      browserList.appendChild(h('div', { class: 'rp-warn', text: gdState.err }));
+    } else if (!gdState.files.length) {
+      browserList.appendChild(h('div', { class: 'v-empty' }, [
+        h('b', { text: 'Tap Refresh or pick a folder above' }),
+        'Browse 01_Media_Vault, Mature Vault — Posting, or search across your Drive.'
+      ]));
+    } else {
+      gdState.files.forEach(function (f) {
+        var isFolder = f.mimeType === 'application/vnd.google-apps.folder';
+        var isVid = /^video\//.test(f.mimeType || '');
+        var isImg = /^image\//.test(f.mimeType || '');
+        var isMedia = isVid || isImg;
+        var checked = !!gdState.selected[f.id];
+        var chk = isMedia ? h('input', { type: 'checkbox', checked: checked, 'aria-label': 'Select ' + f.name, onchange: function () { gdState.selected[f.id] = chk.checked; renderVault(); } }) : null;
+        browserList.appendChild(h('div', { class: 'gd-frow' + (checked ? ' sel' : '') }, [
+          chk || h('span', { class: 'gd-ficon', text: isFolder ? '📁' : '📄' }),
+          h('div', { class: 'gd-fmain', onclick: function () {
+            if (isFolder) {
+              gdState.mode = 'folder'; gdState.folderId = f.id; gdState.folderName = f.name; gdState.q = '';
+              gdState.crumbs.push({ id: f.id, name: f.name });
+              gdBrowseLoad();
+            }
+          } }, [
+            h('b', { class: isFolder ? 'gd-flink' : '', text: f.name }),
+            h('div', { class: 'gd-fmeta', text: [isFolder ? 'Folder' : (isVid ? 'Video' : (isImg ? 'Photo' : (f.mimeType || 'File'))), f.size ? fmtBytes(Number(f.size)) : '', f.modifiedTime ? rpFmtDateTime(f.modifiedTime) : ''].filter(Boolean).join(' · ') })
+          ]),
+          h('div', { class: 'gd-factions' }, [
+            isFolder ? h('button', { type: 'button', class: 'v-btn small', text: 'Open', onclick: function () {
+              gdState.mode = 'folder'; gdState.folderId = f.id; gdState.folderName = f.name; gdState.q = '';
+              gdState.crumbs.push({ id: f.id, name: f.name }); gdBrowseLoad();
+            } }) : null,
+            isMedia ? h('button', { type: 'button', class: 'v-btn small', text: '+ Catalog', onclick: function () { gdImportFilesToCatalog([f], gdState.browseSlot, browseImportAlb.value, browseProg).then(renderVault); } }) : null,
+            isMedia ? h('button', { type: 'button', class: 'v-btn small', text: '→ Post', onclick: function () { gdSendDriveFileToPost(f, gdState.browseSlot); } }) : null,
+            f.webViewLink ? h('a', { class: 'v-btn small rp-alink', href: f.webViewLink, target: '_blank', rel: 'noopener noreferrer', text: 'Drive ↗' }) : null
+          ])
+        ]));
+      });
+    }
+
+    var importBar = selectedIds.length ? h('div', { class: 'gd-selbar' }, [
+      h('b', { text: selectedIds.length + ' selected' }),
+      browseImportAlb,
+      h('button', { type: 'button', class: 'v-btn small primary', text: 'Import Selected to Catalog (Cloud-Linked)', onclick: function () {
+        var picks = gdState.files.filter(function (f) { return gdState.selected[f.id]; });
+        gdImportFilesToCatalog(picks, gdState.browseSlot, browseImportAlb.value, browseProg).then(function () { gdState.selected = {}; renderVault(); });
+      } }),
+      h('button', { type: 'button', class: 'v-btn small', text: 'Clear', onclick: function () { gdState.selected = {}; renderVault(); } })
+    ]) : null;
+
+    var browserSection = h('section', { class: 'gd-card', 'aria-label': 'Google Drive Browser' }, [
+      h('div', { class: 'gd-sec-head' }, [
+        h('div', {}, [
+          h('h3', { text: 'Unified Google Drive Browser & Importer' }),
+          h('div', { class: 'v-sub', text: 'Browse both 5 TB drives in one place and import videos/photos into Catalog or Remote Post with zero local bloat' })
+        ]),
+        h('button', { type: 'button', class: 'v-btn small', text: 'Refresh List', disabled: !liveSlots.length, onclick: gdBrowseLoad })
+      ]),
+      slotTabs,
+      jumpRow,
+      typeRow,
+      h('div', { class: 'gd-btools' }, [crumbsBar, browseSearch]),
+      importBar,
+      browseProg,
+      browserList
+    ]);
+
+    /* ---- One-Time OAuth Client ID Setup Drawer ---- */
+    var cidIn = textInput(cfg.clientId || '', 'xxxxxxxxxxxx-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.apps.googleusercontent.com');
+    var empIn = textInput(gdSlotEmail('emperor', cfg), 'kaidagodemperor@gmail.com', 'email');
+    var stuIn = textInput(gdSlotEmail('studio', cfg), 'kaidagodstudio26@gmail.com', 'email');
+    var rootIn = textInput(cfg.rootFolderId || GD_DEFAULT_VAULT_ID, GD_DEFAULT_VAULT_ID);
+    var postIn = textInput(cfg.postingFolderId || GD_DEFAULT_POSTING_ID, GD_DEFAULT_POSTING_ID);
+    var setupDet = h('details', { class: 'rp-details gd-setup', open: !cfg.clientId }, [
+      h('summary', { text: cfg.clientId ? 'Google OAuth & Folder Setup (Configured ✓)' : 'One-Time Google OAuth Setup (Required to Connect Both 5 TB Drives)' }),
+      h('div', { class: 'gd-setup-body' }, [
+        h('p', { class: 'v-note', text: 'Because kaidagodsemperor.info is a private static site with no middleman server, your browser connects straight to Google Drive using a free OAuth 2.0 Web Client ID (no secret needed).' }),
+        h('ol', { class: 'gd-steps' }, [
+          h('li', {}, ['Open Google Cloud Console → APIs & Services → ', h('a', { href: 'https://console.cloud.google.com/apis/credentials', target: '_blank', rel: 'noopener noreferrer', text: 'Credentials ↗' }), ' and enable the Google Drive API.']),
+          h('li', {}, ['Create an ', h('b', { text: 'OAuth 2.0 Client ID' }), ' (Application type: ', h('b', { text: 'Web application' }), ') and add ', h('code', { text: 'https://kaidagodsemperor.info' }), ' under Authorized JavaScript origins. ', h('button', { type: 'button', class: 'v-btn small', style: 'margin-left:6px;padding:3px 9px', text: 'Copy Origin', onclick: function () { copyText('https://kaidagodsemperor.info', 'Origin URL'); } })]),
+          h('li', {}, ['Under OAuth consent screen → Test users, add both ', h('code', { text: 'kaidagodemperor@gmail.com' }), ' and ', h('code', { text: 'kaidagodstudio26@gmail.com' }), '.']),
+          h('li', {}, ['Paste the Client ID below, tap Save Setup, then tap ', h('b', { text: 'Connect Google Drive' }), ' on both 5 TB cards below.'])
+        ]),
+        field('Google OAuth 2.0 Web Client ID', cidIn),
+        h('div', { class: 'v-row2' }, [field('Account 1 Email (5 TB)', empIn), field('Account 2 Email (5 TB)', stuIn)]),
+        h('div', { class: 'v-row2' }, [field('Vault Root Folder ID (01_Media_Vault)', rootIn), field('Posting Folder ID (Mature Vault — Posting)', postIn)]),
+        h('div', { class: 'v-actions' }, [
+          h('button', { type: 'button', class: 'v-btn small primary', text: 'Save Drive Setup', onclick: function () {
+            cfg.clientId = cidIn.value.trim();
+            cfg.accounts.emperor.email = empIn.value.trim() || 'kaidagodemperor@gmail.com';
+            cfg.accounts.studio.email = stuIn.value.trim() || 'kaidagodstudio26@gmail.com';
+            cfg.rootFolderId = rootIn.value.trim() || GD_DEFAULT_VAULT_ID;
+            cfg.postingFolderId = postIn.value.trim() || GD_DEFAULT_POSTING_ID;
+            gdCfgSave(cfg);
+            toast('Google Drive setup saved');
+            renderVault();
+          } })
+        ])
+      ])
+    ]);
+
+    root.appendChild(h('main', { class: 'v-main gd-main' }, [
+      h('div', { class: 'v-h1' }, [
+        h('div', {}, [
+          h('h2', { text: 'Drive Cloud · 10 TB Hub' }),
+          h('div', { class: 'v-sub', text: 'Pool kaidagodemperor@gmail.com (5 TB) + kaidagodstudio26@gmail.com (5 TB) · Sync, Import, Export & Storage Booster' })
+        ])
+      ]),
+      stats,
+      setupDet,
+      poolSection,
+      boostSection,
+      syncSection,
+      browserSection
     ]));
   }
 
