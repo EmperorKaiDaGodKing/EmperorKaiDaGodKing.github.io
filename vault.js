@@ -1502,7 +1502,7 @@
 
   function vaultTopBar(active) {
     function tab(id, label) {
-      return h('button', { type: 'button', role: 'tab', class: active === id ? 'on' : null, 'aria-selected': active === id ? 'true' : 'false', text: label, onclick: function () { if (state.vaultTab !== id) { state.vaultTab = id; renderVault(); } } });
+      return h('button', { type: 'button', role: 'tab', class: active === id ? 'on' : null, 'aria-selected': active === id ? 'true' : 'false', text: label, onclick: function () { if (state.vaultTab !== id) { state.vaultTab = id; try { sessionStorage.setItem('kaidagod_vault_tab', id); } catch (e) {} renderVault(); } } });
     }
     return h('div', { class: 'v-top' }, [
       h('img', { class: 'v-brand-ico', src: 'assets/favicon.png', alt: 'Kai Da Studio', width: '32', height: '32' }),
@@ -1515,7 +1515,10 @@
         tab('ideas', 'Post Ideas'),
         tab('drive', 'Drive Cloud')
       ]),
-      h('button', { type: 'button', class: 'v-lockbtn', onclick: lock, text: 'Hide / Lock' })
+      h('div', { class: 'v-top-right' }, [
+        h('button', { type: 'button', class: 'v-reloadbtn', onclick: triggerPageReload, title: 'Reload page', 'aria-label': 'Reload page', text: '↻' }),
+        h('button', { type: 'button', class: 'v-lockbtn', onclick: lock, text: 'Hide / Lock' })
+      ])
     ]);
   }
   function vaultRevealActiveTab(bar) {
@@ -5480,8 +5483,115 @@
     ]));
   }
 
+  /* ---------- Pull-to-refresh (Public Hub + all Vault tabs) ---------- */
+  var PTR_TAB_KEY = 'kaidagod_vault_tab';
+  var PTR_VALID_TABS = ['catalog', 'status', 'wheel', 'post', 'ideas', 'drive'];
+  var ptrEl = null, ptrIco = null, ptrTxt = null, ptrReloading = false;
+
+  function triggerPageReload() {
+    if (ptrReloading) return;
+    ptrReloading = true;
+    try {
+      if (state.unlocked) sessionStorage.setItem(PTR_TAB_KEY, state.vaultTab || 'catalog');
+      else sessionStorage.removeItem(PTR_TAB_KEY);
+    } catch (e) {}
+    closeOverlays();
+    if (ptrEl) {
+      ptrEl.classList.remove('ready');
+      ptrEl.classList.add('show', 'loading');
+      ptrEl.style.transform = 'translate(-50%, 14px)';
+      ptrEl.style.opacity = '1';
+      if (ptrIco) ptrIco.textContent = '↻';
+      if (ptrTxt) ptrTxt.textContent = 'Reloading…';
+    }
+    setTimeout(function () { location.reload(); }, 180);
+  }
+
+  function initPullToRefresh() {
+    if (ptrEl) return;
+    ptrIco = h('span', { class: 'v-ptr-ico', 'aria-hidden': 'true', text: '↓' });
+    ptrTxt = h('span', { class: 'v-ptr-txt', text: 'Pull down to reload' });
+    ptrEl = h('div', { class: 'v-ptr', role: 'status', 'aria-live': 'polite' }, [ptrIco, ptrTxt]);
+    document.body.appendChild(ptrEl);
+
+    var THRESHOLD = 72;
+    var startY = 0, startX = 0, pulling = false, dist = 0, vibed = false;
+
+    function scrollTopNow() {
+      if (state.unlocked && state.root) return state.root.scrollTop || 0;
+      return window.scrollY || document.documentElement.scrollTop || document.body.scrollTop || 0;
+    }
+    function shouldIgnore(target) {
+      if (!target || !target.closest) return false;
+      return !!target.closest('.v-overlay, .w-lightbox, .w-canvas, .v-switch, .v-frow, input, textarea, select');
+    }
+    function resetPill() {
+      pulling = false; dist = 0; vibed = false;
+      if (!ptrEl || ptrReloading) return;
+      ptrEl.classList.remove('dragging', 'ready', 'show');
+      ptrEl.style.transform = '';
+      ptrEl.style.opacity = '';
+    }
+
+    document.addEventListener('touchstart', function (e) {
+      if (ptrReloading || !e.touches || e.touches.length !== 1) return;
+      if (shouldIgnore(e.target)) { pulling = false; return; }
+      if (scrollTopNow() > 2) { pulling = false; return; }
+      startY = e.touches[0].clientY;
+      startX = e.touches[0].clientX;
+      pulling = true;
+      dist = 0;
+      vibed = false;
+    }, { passive: true });
+
+    document.addEventListener('touchmove', function (e) {
+      if (!pulling || ptrReloading || !e.touches || e.touches.length !== 1) return;
+      var dy = e.touches[0].clientY - startY;
+      var dx = Math.abs(e.touches[0].clientX - startX);
+      if (dist === 0) {
+        if (dy <= 8 || dx > dy * 0.75 || scrollTopNow() > 2) {
+          if (dy < -4 || dx > 14) pulling = false;
+          return;
+        }
+      }
+      if (dy <= 0) { resetPill(); return; }
+      dist = Math.min(126, (dy - 8) * 0.55);
+      if (e.cancelable) e.preventDefault();
+      var ready = dist >= THRESHOLD;
+      ptrEl.classList.add('dragging', 'show');
+      ptrEl.classList.toggle('ready', ready);
+      ptrEl.style.transform = 'translate(-50%, ' + Math.round(Math.min(72, dist - 42)) + 'px)';
+      ptrEl.style.opacity = String(Math.min(1, dist / 40));
+      ptrIco.textContent = ready ? '↻' : '↓';
+      ptrTxt.textContent = ready ? 'Release to reload' : 'Pull down to reload';
+      if (ready && !vibed) {
+        vibed = true;
+        if (navigator.vibrate) try { navigator.vibrate(12); } catch (err) {}
+      } else if (!ready) {
+        vibed = false;
+      }
+    }, { passive: false });
+
+    document.addEventListener('touchend', function () {
+      if (!pulling || ptrReloading) return;
+      if (dist >= THRESHOLD) {
+        pulling = false;
+        triggerPageReload();
+      } else {
+        resetPill();
+      }
+    }, { passive: true });
+
+    document.addEventListener('touchcancel', resetPill, { passive: true });
+  }
+
   /* ---------- entry points ---------- */
   function init() {
+    try {
+      var savedTab = sessionStorage.getItem(PTR_TAB_KEY);
+      if (savedTab && PTR_VALID_TABS.indexOf(savedTab) >= 0) state.vaultTab = savedTab;
+    } catch (e) {}
+    initPullToRefresh();
     var crown = document.querySelector('.crown');
     if (crown) {
       var taps = [];

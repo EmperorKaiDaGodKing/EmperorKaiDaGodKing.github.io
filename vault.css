@@ -659,6 +659,18 @@ input[type=date].st-in{color-scheme:dark}
   .pi-stats{grid-template-columns:repeat(2,1fr)}
 }
 
-
-
-
+/* ---------- Pull-to-refresh & top-bar reload ---------- */
+#vaultRoot{overscroll-behavior-y:contain}
+.v-top-right{display:flex;align-items:center;gap:6px;flex:0 0 auto;margin-left:auto}
+#vaultRoot .v-reloadbtn{flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;width:34px;height:34px;border:1px solid var(--v-line);background:rgba(212,175,55,.06);color:var(--v-gold2);border-radius:999px;font-size:16px;font-weight:700;cursor:pointer;line-height:1}
+#vaultRoot .v-reloadbtn:hover{background:rgba(212,175,55,.16);border-color:var(--v-gold)}
+@media (max-width:560px){
+  .v-top .v-top-right{margin-left:auto}
+  #vaultRoot .v-reloadbtn{width:30px;height:30px;font-size:14px}
+}
+.v-ptr{position:fixed;left:50%;top:calc(env(safe-area-inset-top) + 4px);z-index:2500;display:inline-flex;align-items:center;gap:8px;padding:8px 16px;border-radius:999px;border:1px solid var(--v-line);background:rgba(16,14,22,.94);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);color:var(--v-gold2);font-family:"Helvetica Neue",Helvetica,Arial,sans-serif;font-size:13px;font-weight:600;box-shadow:0 12px 30px rgba(0,0,0,.55);pointer-events:none;opacity:0;transform:translate(-50%,-120%);transition:transform .24s ease,opacity .22s ease,background .18s ease,color .18s ease}
+.v-ptr.dragging{transition:background .15s ease,color .15s ease}
+.v-ptr.ready{background:linear-gradient(180deg,var(--v-gold2),var(--v-gold));border-color:transparent;color:#1a1406}
+.v-ptr.loading .v-ptr-ico{display:inline-block;animation:vPtrSpin .7s linear infinite}
+.v-ptr-ico{font-size:15px;line-height:1}
+@keyframes vPtrSpin{from{transform:rotate(0deg)}to{transform:rotate(360deg)}}
