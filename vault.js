@@ -1526,19 +1526,19 @@
 
   /* ---------- Status & Insights tracker (private, localStorage only) ---------- */
   var ST_KEY = 'kaidagod_vault_status_v1';
-  var ST_SYNC_DATE = '2026-12-26';
-  var ST_SYNC_VERSION = 6;
+  var ST_SYNC_DATE = '2026-12-27';
+  var ST_SYNC_VERSION = 7;
   var ST_STATUSES = ['Active', 'Drafts Ready', 'Needs Action', 'Flagged', 'Pending Verification', 'Paused'];
   var ST_OVERALL = ['Shooting', 'Editing', 'Staging Drafts', 'Posting', 'Monetizing', 'Break'];
   var ST_FILTERS = ['All', 'Active', 'Drafts Ready', 'Needs Action', 'Flagged', 'Paused'];
   var ST_DEFAULTS = [
-    { id: 'redgifs', platform: 'RedGifs', handle: 'kaithagodking', category: 'Featured', url: 'https://www.redgifs.com/users/kaithagodking', status: 'Needs Action', note: 'Certification click needed to upload the 6 Batch 1 teasers', followers: '415', views: '1007307', synced: 'Synced Dec 26, 2026: 415 followers, 1,007,307 views from public profile' },
+    { id: 'redgifs', platform: 'RedGifs', handle: 'kaithagodking', category: 'Featured', url: 'https://www.redgifs.com/users/kaithagodking', status: 'Needs Action', note: 'Certification click needed to upload the 6 Batch 1 teasers', followers: '415', views: '1011044', synced: 'Synced Dec 27, 2026: 415 followers, 1,011,044 views from public profile' },
     { id: 'x', platform: 'X', handle: '@KaiDaGodEmperor', category: 'Featured', url: 'https://x.com/KaiDaGodEmperor', followers: '77', synced: 'Synced Dec 25, 2026: 77 followers from X' },
     { id: 'allmylinks', platform: 'AllMyLinks', handle: 'blkmalethonger8', category: 'Featured', url: 'https://allmylinks.com/blkmalethonger8' },
     { id: 'gravatar', platform: 'Gravatar', handle: 'kaidagodsemperor', category: 'Featured', url: 'https://gravatar.com/kaidagodsemperor' },
-    { id: 'xhamster', platform: 'xHamster', handle: 'EmperorKaiDaGodKing', category: 'Video & Clips', url: 'https://xhamster.com/users/emperorkaidagodking', status: 'Active', note: 'Goal: 5+ min monetizable clips, avoid flags', followers: '371', views: '5868', synced: 'Synced Dec 26, 2026: 371 subscribers, 5,868 profile views from public profile' },
-    { id: 'pornhub', platform: 'Pornhub', handle: 'Kai Da Thonger (kai-da-thonger)', category: 'Video & Clips', url: 'https://www.pornhub.com/model/kai-da-thonger', status: 'Active', note: 'Goal: 5+ min monetizable clips, avoid flags', followers: '76', views: '9908', synced: 'Synced Dec 26, 2026: 76 subscribers, 9,908 video views (6,562 profile views) from public profile' },
-    { id: 'xvideos', platform: 'xVideos', handle: 'Kaikingthonger (channel sekai_ichi)', category: 'Video & Clips', url: 'https://www.xvideos.com/channels/sekai_ichi', status: 'Active', note: 'Goal: 5+ min monetizable clips, avoid flags', followers: '33', views: '28953', synced: 'Synced Dec 26, 2026: 33 subscribers, 28,953 video views (13,335 profile hits) from public profile' },
+    { id: 'xhamster', platform: 'xHamster', handle: 'EmperorKaiDaGodKing', category: 'Video & Clips', url: 'https://xhamster.com/users/emperorkaidagodking', status: 'Active', note: 'Goal: 5+ min monetizable clips, avoid flags', followers: '371', views: '5885', synced: 'Synced Dec 27, 2026: 371 subscribers, 5,885 profile views from public profile' },
+    { id: 'pornhub', platform: 'Pornhub', handle: 'Kai Da Thonger (kai-da-thonger)', category: 'Video & Clips', url: 'https://www.pornhub.com/model/kai-da-thonger', status: 'Active', note: 'Goal: 5+ min monetizable clips, avoid flags', followers: '76', views: '9945', synced: 'Synced Dec 27, 2026: 76 subscribers, 9,945 video views (6,588 profile views) from public profile' },
+    { id: 'xvideos', platform: 'xVideos', handle: 'Kaikingthonger (channel sekai_ichi)', category: 'Video & Clips', url: 'https://www.xvideos.com/channels/sekai_ichi', status: 'Active', note: 'Goal: 5+ min monetizable clips, avoid flags', followers: '33', views: '28955', synced: 'Synced Dec 27, 2026: 33 subscribers, 28,955 video views (13,370 profile hits) from public profile' },
     { id: 'faphouse', platform: 'FapHouse', handle: 'Blk Ebony N Thong Underwear', category: 'Video & Clips', url: 'https://faphouse.com/gay/models/blk-ebony-n-thong-underwear', status: 'Drafts Ready', note: '6 Batch 1 drafts ready; verification submitted by email', followers: '18', synced: 'Synced Dec 25, 2026: 18 followers from public profile' },
     { id: 'fikfap', platform: 'FikFap', handle: 'KaiKingThonger0521', category: 'Video & Clips', url: 'https://fikfap.com/user/KaiKingThonger0521', followers: '54', synced: 'Synced Dec 24, 2026: 54 followers from public profile' },
     { id: 'sheer', platform: 'Sheer', handle: 'kaikingthonger', category: 'Live & Fan Platforms', url: 'https://www.sheer.com/kaikingthonger' },
