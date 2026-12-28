@@ -574,12 +574,17 @@
     ensureRoot();
     document.body.classList.add('vault-open');
     setHash(true);
+    if (rpPendingRelayConnect) {
+      rpPendingRelayConnect = false;
+      rpStartRelayConnect();
+    }
     loadAll().then(renderVault).catch(function (e) {
       state.root.textContent = '';
       state.root.appendChild(h('div', { class: 'v-main' }, [h('p', { text: 'Could not open local storage in this browser: ' + (e && e.message || e) })]));
     });
   }
   function lock() {
+    rpPendingRelayConnect = false;
     state.unlocked = false;
     closeOverlays();
     document.body.classList.remove('vault-open');
@@ -2632,6 +2637,108 @@
       if (btn) { btn.disabled = false; btn.textContent = 'Send via Telegram Bot'; }
     });
   }
+  var RP_RELAY_ORIGIN = 'https://remote-post-relay-813081907009.us-east1.run.app';
+  var RP_RELAY_ENDPOINT = RP_RELAY_ORIGIN + '/relay';
+  var RP_RELAY_CONNECT_KEY = 'kaidagod_relay_connect';
+  var RP_RELAY_CONNECT_TTL = 15 * 60 * 1000;
+  var rpPendingRelayConnect = false;
+
+  function rpB64Url(bytes) {
+    var bin = '';
+    for (var i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+  function rpStartRelayConnect() {
+    if (!window.crypto || !window.crypto.getRandomValues || !window.crypto.subtle || typeof window.crypto.subtle.digest !== 'function') {
+      toast('Connect Relay requires HTTPS and Web Crypto support in this browser.');
+      return;
+    }
+    try {
+      if (typeof localStorage === 'undefined' || !localStorage) throw new Error('unavailable');
+    } catch (e) {
+      toast('Local storage is unavailable in this browser. Enable storage to connect relay.');
+      return;
+    }
+    var rand = new Uint8Array(32);
+    window.crypto.getRandomValues(rand);
+    var verifier = rpB64Url(rand);
+    var utf8 = typeof TextEncoder !== 'undefined'
+      ? new TextEncoder().encode(verifier)
+      : new Uint8Array(verifier.split('').map(function (c) { return c.charCodeAt(0); }));
+    window.crypto.subtle.digest('SHA-256', utf8).then(function (hashBuf) {
+      var challenge = rpB64Url(new Uint8Array(hashBuf));
+      try {
+        localStorage.setItem(RP_RELAY_CONNECT_KEY, JSON.stringify({ verifier: verifier, createdAt: Date.now() }));
+      } catch (e) {
+        toast('Local storage is unavailable in this browser. Enable storage to connect relay.');
+        return;
+      }
+      location.assign(RP_RELAY_ORIGIN + '/?connect=1&challenge=' + challenge + '&return=' + encodeURIComponent(location.origin));
+    }).catch(function (e) {
+      toast('Could not start relay connection: ' + (e && e.message || e));
+    });
+  }
+  function rpHandleRelayReturn() {
+    if (!location.search || typeof URLSearchParams === 'undefined') return;
+    var params = new URLSearchParams(location.search);
+    if (params.has('relay_code')) {
+      var relayCode = params.get('relay_code');
+      params.delete('relay_code');
+      var qs = params.toString();
+      try { history.replaceState(null, '', location.pathname + (qs ? ('?' + qs) : '') + '#vault'); } catch (e) {}
+      var stored = null;
+      try {
+        var raw = localStorage.getItem(RP_RELAY_CONNECT_KEY);
+        localStorage.removeItem(RP_RELAY_CONNECT_KEY);
+        stored = raw ? JSON.parse(raw) : null;
+      } catch (e) { stored = null; }
+      var age = stored && stored.createdAt ? (Date.now() - Number(stored.createdAt)) : Infinity;
+      if (!relayCode || !stored || typeof stored.verifier !== 'string' || !stored.verifier || isNaN(age) || age > RP_RELAY_CONNECT_TTL) {
+        toast('Tap Connect Relay to try again.');
+        return;
+      }
+      fetch(RP_RELAY_ORIGIN + '/connect/exchange', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: relayCode, verifier: stored.verifier })
+      }).then(function (r) {
+        return r.json().catch(function () { return null; }).then(function (d) {
+          if (r.status !== 200 || !d || typeof d.siteKey !== 'string' || !d.siteKey) {
+            throw new Error((d && d.error) ? String(d.error) : ('Relay exchange failed (HTTP ' + r.status + ')'));
+          }
+          var siteKey = d.siteKey;
+          var c = rpCfgLoad();
+          c.webhookUrl = RP_RELAY_ENDPOINT;
+          c.webhookHeader = 'Authorization';
+          c.webhookSecret = siteKey;
+          rpCfgSave(c);
+          state.vaultTab = 'post';
+          try { sessionStorage.setItem(PTR_TAB_KEY, 'post'); } catch (e) {}
+          return fetch(RP_RELAY_ENDPOINT, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + siteKey },
+            body: JSON.stringify({ source: 'kaidagodsemperor.info', action: 'ping', sentAt: new Date().toISOString() })
+          }).then(function (pr) {
+            if (pr.ok) toast('Relay connected');
+            else toast('Relay ping failed (HTTP ' + pr.status + ')' + (pr.status === 401 ? '. Tap Connect Relay to reconnect.' : ''));
+            if (state.unlocked) renderVault();
+          }, function (pe) {
+            toast('Relay ping failed: ' + (pe && pe.message || pe));
+            if (state.unlocked) renderVault();
+          });
+        });
+      }).catch(function (e) {
+        toast('Relay connection failed: ' + (e && e.message || e));
+      });
+      return;
+    }
+    if (params.get('relay_connect') === '1') {
+      params.delete('relay_connect');
+      var qs2 = params.toString();
+      try { history.replaceState(null, '', location.pathname + (qs2 ? ('?' + qs2) : '') + '#vault'); } catch (e) {}
+      rpPendingRelayConnect = true;
+    }
+  }
   function rpPushWebhook(post, action, cfg, statusEl, btn) {
     var url = stSafeUrl(cfg.webhookUrl || '');
     if (!url) { toast('Set a Webhook / Relay URL in Remote Connections first.'); rpOpenConnections(); return; }
@@ -2681,7 +2788,7 @@
       return fetch(url, { method: 'POST', headers: headers, body: JSON.stringify(payload) });
     }).then(function (r) {
       return r.text().then(function (txt) {
-        if (!r.ok) throw new Error('HTTP ' + r.status + (txt ? ': ' + txt.slice(0, 120) : ''));
+        if (!r.ok) throw new Error('HTTP ' + r.status + (txt ? ': ' + txt.slice(0, 120) : '') + (r.status === 401 ? '. Tap Connect Relay to reconnect.' : ''));
         if (statusEl) statusEl.textContent = 'Relay accepted (' + r.status + ') at ' + new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
         toast('Sent "' + action + '" to remote relay');
       });
@@ -2799,6 +2906,10 @@
       tgStatus,
       h('div', { class: 'v-sep' }),
       h('div', { class: 'v-label', text: 'Custom Webhook / Cloud Run Relay (Optional)' }),
+      h('div', { class: 'v-detail-actions', style: 'margin:6px 0 4px' }, [
+        h('button', { type: 'button', class: 'v-btn small primary', text: 'Connect Relay', onclick: rpStartRelayConnect })
+      ]),
+      h('p', { class: 'v-note', text: 'One tap connects this browser to your relay. No copying needed.' }),
       h('p', { class: 'v-note', text: 'Connect Make, Zapier, n8n, or a personal Cloud Run relay to forward drafts or trigger automated posts (e.g. X API, schedulers).' }),
       field('Relay Webhook URL', whUrl),
       h('div', { class: 'v-row2' }, [field('Auth Header Name', whHeader), field('Auth Secret / Bearer Token', whSecret)]),
@@ -2812,7 +2923,16 @@
           var hdrs = { 'Content-Type': 'application/json' };
           if (c.webhookSecret) hdrs[c.webhookHeader] = c.webhookHeader.toLowerCase() === 'authorization' && c.webhookSecret.indexOf(' ') < 0 ? ('Bearer ' + c.webhookSecret) : c.webhookSecret;
           fetch(c.webhookUrl, { method: 'POST', headers: hdrs, body: JSON.stringify({ source: 'kaidagodsemperor.info', action: 'ping', sentAt: new Date().toISOString() }) })
-            .then(function (r) { whStatus.textContent = r.ok ? ('Relay responded HTTP ' + r.status + ' OK') : ('Relay returned HTTP ' + r.status); })
+            .then(function (r) {
+              if (r.ok) {
+                cfg = c;
+                rpCfgSave(c);
+                renderVault();
+                whStatus.textContent = 'Relay responded HTTP ' + r.status + ' OK (saved)';
+              } else {
+                whStatus.textContent = 'Relay returned HTTP ' + r.status + (r.status === 401 ? '. Tap Connect Relay to reconnect.' : '');
+              }
+            })
             .catch(function (e) { whStatus.textContent = 'Ping failed (check URL or CORS): ' + (e && e.message || e); });
         } }),
         cfg.webhookUrl ? h('button', { type: 'button', class: 'v-btn small danger', text: 'Clear Webhook', onclick: function () {
@@ -2905,13 +3025,17 @@
           b.addEventListener('click', function () { rpPushWebhook(post, 'post', cfg, relayStatus, b); });
           return b;
         })(),
+        h('button', { type: 'button', class: 'v-btn small', text: 'Connect Relay', onclick: rpStartRelayConnect }),
         h('button', { type: 'button', class: 'v-btn small', text: 'Connections', onclick: function () { if (ref) ref.close(); rpOpenConnections(); } })
       ]),
       relayStatus
     ] : [
       h('div', { class: 'rp-relay-head' }, [
         h('span', { class: 'v-note', text: 'Using 1-Click Launchpad. Want direct Telegram Bot or Webhook / Cloud Run auto-posting?' }),
-        h('button', { type: 'button', class: 'v-btn small', text: 'Configure Remote Relay', onclick: function () { if (ref) ref.close(); rpOpenConnections(); } })
+        h('div', { class: 'v-actions' }, [
+          h('button', { type: 'button', class: 'v-btn small primary', text: 'Connect Relay', onclick: rpStartRelayConnect }),
+          h('button', { type: 'button', class: 'v-btn small', text: 'Configure Remote Relay', onclick: function () { if (ref) ref.close(); rpOpenConnections(); } })
+        ])
       ])
     ]);
 
@@ -3062,6 +3186,7 @@
       h('button', { type: 'button', class: 'v-btn small primary', text: '+ New Draft', onclick: function () { rpDraft = rpEmptyDraft(); rpView.composerOpen = true; renderVault(); } }),
       h('button', { type: 'button', class: 'v-btn small', text: 'From Catalog', onclick: rpOpenCatalogPicker }),
       h('button', { type: 'button', class: 'v-btn small', text: connCount ? ('Connections (' + connCount + ')') : 'Remote Connections', onclick: rpOpenConnections }),
+      h('button', { type: 'button', class: 'v-btn small', text: 'Connect Relay', onclick: rpStartRelayConnect }),
       h('button', { type: 'button', class: 'v-btn small', text: 'Export', onclick: rpExportQueue }),
       h('button', { type: 'button', class: 'v-btn small', text: 'Import', onclick: function () { importInput.click(); } }),
       importInput
@@ -5910,6 +6035,7 @@
       var savedTab = sessionStorage.getItem(PTR_TAB_KEY);
       if (savedTab && PTR_VALID_TABS.indexOf(savedTab) >= 0) state.vaultTab = savedTab;
     } catch (e) {}
+    rpHandleRelayReturn();
     initPullToRefresh();
     var crown = document.querySelector('.crown');
     if (crown) {
