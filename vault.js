@@ -1144,15 +1144,20 @@
       var sl = gdPickSlot();
       if (!sl) { toast('Connect Google Drive in the Drive Cloud tab first.'); return; }
       offloadBtn.disabled = true;
+      driveNote.textContent = 'Checking Drive for duplicates…';
       gdOffloadCatalogItem(item, sl, function (l, t) {
         driveNote.textContent = 'Uploading to 10 TB Drive (' + (t ? Math.round(100 * l / t) : 100) + '%)…';
-      }).then(function () {
-        return loadAll();
-      }).then(function () {
-        toast('Offloaded to Google Drive · local space freed');
+      }).then(function (updated) {
+        return loadAll().then(function () { return updated; });
+      }).then(function (updated) {
+        if (updated && updated._driveDuplicate) {
+          toast('Already in Google Drive (' + (updated.driveAccount || 'Drive') + ') — linked existing file · local space freed');
+        } else {
+          toast('Offloaded to Google Drive · local space freed');
+        }
         ref.close();
         renderVault();
-      }).catch(function (e) { offloadBtn.disabled = false; driveNote.textContent = 'Offload failed: ' + (e && e.message || e); });
+      }).catch(function (e) { offloadBtn.disabled = false; var msg = 'Offload failed: ' + (e && e.message || e); driveNote.textContent = msg; toast(msg); });
     } }) : null;
 
     nodes.push(h('div', { class: 'v-detail-actions' }, [
@@ -3666,8 +3671,8 @@
     var meta = { name: name || 'vault-file' };
     if (!existingFileId && parentId) meta.parents = [parentId];
     var initUrl = existingFileId
-      ? ('https://www.googleapis.com/upload/drive/v3/files/' + encodeURIComponent(existingFileId) + '?uploadType=resumable&supportsAllDrives=true&fields=id,name,mimeType,size,webViewLink,thumbnailLink')
-      : 'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&supportsAllDrives=true&fields=id,name,mimeType,size,webViewLink,thumbnailLink';
+      ? ('https://www.googleapis.com/upload/drive/v3/files/' + encodeURIComponent(existingFileId) + '?uploadType=resumable&supportsAllDrives=true&fields=id,name,mimeType,size,md5Checksum,webViewLink,thumbnailLink')
+      : 'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&supportsAllDrives=true&fields=id,name,mimeType,size,md5Checksum,webViewLink,thumbnailLink';
     return gdFetch(slot, initUrl, {
       method: existingFileId ? 'PATCH' : 'POST',
       headers: {
@@ -3757,67 +3762,284 @@
                      state.posts.reduce(function (n, p) { return n + (p.driveFileId ? (p.driveSize || p.size || 0) : 0); }, 0);
     return { catBlobs: catBlobs, postBlobs: postBlobs, localCount: catBlobs.length + postBlobs.length, localBytes: localBytes, cloudCount: catDrive + postDrive, cloudBytes: cloudBytes };
   }
-  function gdOffloadCatalogItem(item, preferredSlot, onProgress) {
+  var GD_MD5_K = [
+    0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501,
+    0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be, 0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821,
+    0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa, 0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8,
+    0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed, 0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a,
+    0xfffa3942, 0x8771f681, 0x6d9d6122, 0xfde5380c, 0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70,
+    0x289b7ec6, 0xeaa127fa, 0xd4ef3085, 0x04881d05, 0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665,
+    0xf4292244, 0x432aff97, 0xab9423a7, 0xfc93a039, 0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1,
+    0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1, 0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391
+  ];
+  var GD_MD5_S = [
+    7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
+    5,  9, 14, 20, 5,  9, 14, 20, 5,  9, 14, 20, 5,  9, 14, 20,
+    4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
+    6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21
+  ];
+  function gdMd5Compress(st, block, off) {
+    var m = new Int32Array(16);
+    for (var i = 0; i < 16; i++) {
+      var j = off + (i << 2);
+      m[i] = block[j] | (block[j + 1] << 8) | (block[j + 2] << 16) | (block[j + 3] << 24);
+    }
+    var a = st[0], b = st[1], c = st[2], d = st[3];
+    for (var k = 0; k < 64; k++) {
+      var f, g;
+      if (k < 16) { f = (b & c) | ((~b) & d); g = k; }
+      else if (k < 32) { f = (d & b) | ((~d) & c); g = (5 * k + 1) & 15; }
+      else if (k < 48) { f = b ^ c ^ d; g = (3 * k + 5) & 15; }
+      else { f = c ^ (b | (~d)); g = (7 * k) & 15; }
+      var tmp = d;
+      d = c;
+      c = b;
+      var x = (a + f + GD_MD5_K[k] + m[g]) | 0;
+      var s = GD_MD5_S[k];
+      b = (b + ((x << s) | (x >>> (32 - s)))) | 0;
+      a = tmp;
+    }
+    st[0] = (st[0] + a) | 0;
+    st[1] = (st[1] + b) | 0;
+    st[2] = (st[2] + c) | 0;
+    st[3] = (st[3] + d) | 0;
+  }
+  function gdReadSliceAB(slice) {
+    if (slice.arrayBuffer) return slice.arrayBuffer();
+    return new Promise(function (resolve, reject) {
+      var fr = new FileReader();
+      fr.onload = function () { resolve(fr.result); };
+      fr.onerror = function () { reject(fr.error || new Error('Failed to read file chunk for checksum.')); };
+      fr.readAsArrayBuffer(slice);
+    });
+  }
+  function gdMd5Blob(blob) {
+    if (!blob) return Promise.reject(new Error('Missing file data for duplicate check.'));
+    var CHUNK = 2 * 1024 * 1024;
+    var st = new Int32Array([0x67452301, 0xefcdab89 | 0, 0x98badcfe | 0, 0x10325476]);
+    var tail = new Uint8Array(64);
+    var tailLen = 0;
+    var total = Number(blob.size || 0);
+    var offset = 0;
+    function finish() {
+      tail[tailLen++] = 0x80;
+      if (tailLen > 56) {
+        while (tailLen < 64) tail[tailLen++] = 0;
+        gdMd5Compress(st, tail, 0);
+        tailLen = 0;
+      }
+      while (tailLen < 56) tail[tailLen++] = 0;
+      var lo = ((total & 0x1fffffff) << 3) >>> 0;
+      var hi = Math.floor(total / 0x20000000) >>> 0;
+      tail[56] = lo & 255; tail[57] = (lo >>> 8) & 255; tail[58] = (lo >>> 16) & 255; tail[59] = (lo >>> 24) & 255;
+      tail[60] = hi & 255; tail[61] = (hi >>> 8) & 255; tail[62] = (hi >>> 16) & 255; tail[63] = (hi >>> 24) & 255;
+      gdMd5Compress(st, tail, 0);
+      var hex = '';
+      for (var w = 0; w < 4; w++) {
+        var v = st[w] >>> 0;
+        for (var b = 0; b < 4; b++) {
+          var h2 = ((v >>> (b * 8)) & 255).toString(16);
+          hex += h2.length < 2 ? ('0' + h2) : h2;
+        }
+      }
+      return hex;
+    }
+    function nextChunk() {
+      if (offset >= total) return Promise.resolve(finish());
+      var end = Math.min(offset + CHUNK, total);
+      return gdReadSliceAB(blob.slice(offset, end)).then(function (buf) {
+        var bytes = new Uint8Array(buf);
+        var pos = 0;
+        if (tailLen > 0) {
+          var take = Math.min(64 - tailLen, bytes.length);
+          tail.set(bytes.subarray(0, take), tailLen);
+          tailLen += take;
+          pos += take;
+          if (tailLen === 64) {
+            gdMd5Compress(st, tail, 0);
+            tailLen = 0;
+          }
+        }
+        while (pos + 64 <= bytes.length) {
+          gdMd5Compress(st, bytes, pos);
+          pos += 64;
+        }
+        if (pos < bytes.length) {
+          tail.set(bytes.subarray(pos), tailLen);
+          tailLen += bytes.length - pos;
+        }
+        offset = end;
+        return nextChunk();
+      });
+    }
+    return nextChunk();
+  }
+  function gdListAllChecksums(slot, cache) {
+    if (cache && cache[slot]) return Promise.resolve(cache[slot]);
+    var out = [];
+    function page(token) {
+      var url = 'https://www.googleapis.com/drive/v3/files?pageSize=1000&supportsAllDrives=true&includeItemsFromAllDrives=true' +
+        '&fields=' + encodeURIComponent('nextPageToken,files(id,name,mimeType,size,md5Checksum,webViewLink,thumbnailLink)') +
+        '&q=' + encodeURIComponent("trashed=false and mimeType!='application/vnd.google-apps.folder'") +
+        (token ? ('&pageToken=' + encodeURIComponent(token)) : '');
+      return gdFetch(slot, url).then(function (r) {
+        return r.json().catch(function () { return null; }).then(function (d) {
+          if (!r.ok || !d || !Array.isArray(d.files)) {
+            throw new Error('Duplicate check failed (' + gdSlotEmail(slot) + '): ' + ((d && d.error && d.error.message) || ('HTTP ' + r.status)));
+          }
+          out = out.concat(d.files);
+          if (d.nextPageToken) return page(d.nextPageToken);
+          if (cache) cache[slot] = out;
+          return out;
+        });
+      });
+    }
+    return page(null);
+  }
+  function gdFindDuplicateInDrive(blob, preferredSlot, cache) {
+    var connected = gdConnectedSlots();
+    if (!connected.length) return Promise.reject(new Error('Connect a Google Drive account first.'));
+    var ordered = [];
+    if (preferredSlot && connected.indexOf(preferredSlot) >= 0) ordered.push(preferredSlot);
+    connected.forEach(function (s) { if (ordered.indexOf(s) < 0) ordered.push(s); });
+    var expectedSize = Number(blob ? blob.size : 0);
+    return gdMd5Blob(blob).then(function (md5) {
+      var cfg = gdCfgLoad();
+      var idx = 0;
+      function checkNext() {
+        if (idx >= ordered.length) return Promise.resolve({ match: null, md5: md5 });
+        var sl = ordered[idx++];
+        return gdListAllChecksums(sl, cache).then(function (files) {
+          for (var i = 0; i < files.length; i++) {
+            var f = files[i];
+            if (f && f.md5Checksum && f.size !== undefined && f.size !== null &&
+                Number(f.size) === expectedSize &&
+                String(f.md5Checksum).toLowerCase() === md5) {
+              return { match: { file: f, slot: sl, account: gdSlotEmail(sl, cfg) }, md5: md5 };
+            }
+          }
+          return checkNext();
+        });
+      }
+      return checkNext();
+    });
+  }
+  function gdOffloadCatalogItem(item, preferredSlot, onProgress, dupCache) {
     if (!item || !item.blob) return Promise.resolve(item);
     var slot = gdPickSlot(preferredSlot);
     if (!slot) return Promise.reject(new Error('Connect a Google Drive account first.'));
     var cfg = gdCfgLoad();
     var rootId = cfg.rootFolderId || GD_DEFAULT_VAULT_ID;
     var album = albumName(item.albumId) || 'Unsorted';
-    var thumbP = item.thumb ? Promise.resolve(item.thumb) : makeThumb(item.blob).catch(function () { return null; });
-    return Promise.all([thumbP, gdEnsureFolder(slot, 'Vault_Media', rootId)])
-      .then(function (r) {
-        return gdEnsureFolder(slot, album, r[1]).then(function (albFid) { return { thumb: r[0], folderId: albFid }; });
-      })
-      .then(function (ctx) {
-        var fname = item.fileName || ((item.title || 'item').replace(/[^a-zA-Z0-9._ -]+/g, '_') + (item.kind === 'video' ? '.mp4' : '.jpg'));
-        return gdUploadResumable(slot, item.blob, fname, item.mime || item.blob.type, ctx.folderId, onProgress)
-          .then(function (file) {
-            var updated = Object.assign({}, item, {
-              blob: null,
-              thumb: ctx.thumb || item.thumb || null,
-              driveFileId: file.id,
-              driveAccount: gdSlotEmail(slot, cfg),
-              driveSlot: slot,
-              driveWebViewLink: file.webViewLink || ('https://drive.google.com/file/d/' + file.id + '/view'),
-              driveName: file.name || fname,
-              driveSize: Number(file.size || item.size || item.blob.size || 0),
-              size: Number(file.size || item.size || item.blob.size || 0),
-              driveSyncedAt: Date.now(),
-              updated: Date.now()
-            });
-            return put('items', updated).then(function () { dropUrls(item.id); return updated; });
+    var fname = item.fileName || ((item.title || 'item').replace(/[^a-zA-Z0-9._ -]+/g, '_') + (item.kind === 'video' ? '.mp4' : '.jpg'));
+    return gdFindDuplicateInDrive(item.blob, slot, dupCache).then(function (dup) {
+      var thumbP = item.thumb ? Promise.resolve(item.thumb) : makeThumb(item.blob).catch(function () { return null; });
+      if (dup.match) {
+        return thumbP.then(function (thumb) {
+          var m = dup.match;
+          var file = m.file;
+          var updated = Object.assign({}, item, {
+            blob: null,
+            thumb: thumb || item.thumb || null,
+            driveFileId: file.id,
+            driveAccount: m.account,
+            driveSlot: m.slot,
+            driveWebViewLink: file.webViewLink || ('https://drive.google.com/file/d/' + file.id + '/view'),
+            driveName: file.name || fname,
+            driveSize: Number(file.size || item.size || item.blob.size || 0),
+            size: Number(file.size || item.size || item.blob.size || 0),
+            driveSyncedAt: Date.now(),
+            updated: Date.now()
           });
-      });
+          if (onProgress) onProgress(updated.size, updated.size);
+          return put('items', updated).then(function () {
+            dropUrls(item.id);
+            if (!dupCache) toast('Already in Google Drive (' + m.account + ') — linked existing file');
+            return Object.assign({}, updated, { _driveDuplicate: true });
+          });
+        });
+      }
+      return Promise.all([thumbP, gdEnsureFolder(slot, 'Vault_Media', rootId)])
+        .then(function (r) {
+          return gdEnsureFolder(slot, album, r[1]).then(function (albFid) { return { thumb: r[0], folderId: albFid }; });
+        })
+        .then(function (ctx) {
+          return gdUploadResumable(slot, item.blob, fname, item.mime || item.blob.type, ctx.folderId, onProgress)
+            .then(function (file) {
+              if (dupCache && dupCache[slot]) dupCache[slot].push(Object.assign({ md5Checksum: dup.md5, size: String(item.blob.size) }, file));
+              var updated = Object.assign({}, item, {
+                blob: null,
+                thumb: ctx.thumb || item.thumb || null,
+                driveFileId: file.id,
+                driveAccount: gdSlotEmail(slot, cfg),
+                driveSlot: slot,
+                driveWebViewLink: file.webViewLink || ('https://drive.google.com/file/d/' + file.id + '/view'),
+                driveName: file.name || fname,
+                driveSize: Number(file.size || item.size || item.blob.size || 0),
+                size: Number(file.size || item.size || item.blob.size || 0),
+                driveSyncedAt: Date.now(),
+                updated: Date.now()
+              });
+              return put('items', updated).then(function () { dropUrls(item.id); return updated; });
+            });
+        });
+    });
   }
-  function gdOffloadPostItem(post, preferredSlot, onProgress) {
+  function gdOffloadPostItem(post, preferredSlot, onProgress, dupCache) {
     if (!post || !post.blob) return Promise.resolve(post);
     var slot = gdPickSlot(preferredSlot);
     if (!slot) return Promise.reject(new Error('Connect a Google Drive account first.'));
     var cfg = gdCfgLoad();
     var rootId = cfg.rootFolderId || GD_DEFAULT_VAULT_ID;
-    var thumbP = post.thumb ? Promise.resolve(post.thumb) : makeThumb(post.blob).catch(function () { return null; });
-    return Promise.all([thumbP, gdEnsureFolder(slot, 'Vault_Media', rootId)])
-      .then(function (r) { return gdEnsureFolder(slot, 'Remote_Posts', r[1]).then(function (pfid) { return { thumb: r[0], folderId: pfid }; }); })
-      .then(function (ctx) {
-        var fname = post.fileName || ((post.title || 'post').replace(/[^a-zA-Z0-9._ -]+/g, '_') + (post.kind === 'video' ? '.mp4' : '.jpg'));
-        return gdUploadResumable(slot, post.blob, fname, post.mime || post.blob.type, ctx.folderId, onProgress)
-          .then(function (file) {
-            var updated = Object.assign({}, post, {
-              blob: null,
-              thumb: ctx.thumb || post.thumb || null,
-              driveFileId: file.id,
-              driveAccount: gdSlotEmail(slot, cfg),
-              driveSlot: slot,
-              driveWebViewLink: file.webViewLink || ('https://drive.google.com/file/d/' + file.id + '/view'),
-              driveName: file.name || fname,
-              driveSize: Number(file.size || post.size || post.blob.size || 0),
-              size: Number(file.size || post.size || post.blob.size || 0),
-              updated: Date.now()
-            });
-            return put('posts', updated).then(function () { dropUrls(post.id); return updated; });
+    var fname = post.fileName || ((post.title || 'post').replace(/[^a-zA-Z0-9._ -]+/g, '_') + (post.kind === 'video' ? '.mp4' : '.jpg'));
+    return gdFindDuplicateInDrive(post.blob, slot, dupCache).then(function (dup) {
+      var thumbP = post.thumb ? Promise.resolve(post.thumb) : makeThumb(post.blob).catch(function () { return null; });
+      if (dup.match) {
+        return thumbP.then(function (thumb) {
+          var m = dup.match;
+          var file = m.file;
+          var updated = Object.assign({}, post, {
+            blob: null,
+            thumb: thumb || post.thumb || null,
+            driveFileId: file.id,
+            driveAccount: m.account,
+            driveSlot: m.slot,
+            driveWebViewLink: file.webViewLink || ('https://drive.google.com/file/d/' + file.id + '/view'),
+            driveName: file.name || fname,
+            driveSize: Number(file.size || post.size || post.blob.size || 0),
+            size: Number(file.size || post.size || post.blob.size || 0),
+            updated: Date.now()
           });
-      });
+          if (onProgress) onProgress(updated.size, updated.size);
+          return put('posts', updated).then(function () {
+            dropUrls(post.id);
+            if (!dupCache) toast('Already in Google Drive (' + m.account + ') — linked existing file');
+            return Object.assign({}, updated, { _driveDuplicate: true });
+          });
+        });
+      }
+      return Promise.all([thumbP, gdEnsureFolder(slot, 'Vault_Media', rootId)])
+        .then(function (r) { return gdEnsureFolder(slot, 'Remote_Posts', r[1]).then(function (pfid) { return { thumb: r[0], folderId: pfid }; }); })
+        .then(function (ctx) {
+          return gdUploadResumable(slot, post.blob, fname, post.mime || post.blob.type, ctx.folderId, onProgress)
+            .then(function (file) {
+              if (dupCache && dupCache[slot]) dupCache[slot].push(Object.assign({ md5Checksum: dup.md5, size: String(post.blob.size) }, file));
+              var updated = Object.assign({}, post, {
+                blob: null,
+                thumb: ctx.thumb || post.thumb || null,
+                driveFileId: file.id,
+                driveAccount: gdSlotEmail(slot, cfg),
+                driveSlot: slot,
+                driveWebViewLink: file.webViewLink || ('https://drive.google.com/file/d/' + file.id + '/view'),
+                driveName: file.name || fname,
+                driveSize: Number(file.size || post.size || post.blob.size || 0),
+                size: Number(file.size || post.size || post.blob.size || 0),
+                updated: Date.now()
+              });
+              return put('posts', updated).then(function () { dropUrls(post.id); return updated; });
+            });
+        });
+    });
   }
   function gdOffloadAllLocal(progressEl) {
     if (gdState.busy) return;
@@ -3828,7 +4050,8 @@
       .concat(st.postBlobs.map(function (p) { return { type: 'post', rec: p }; }));
     if (!jobs.length) { toast('All media is already offloaded — 0 local blobs.'); return; }
     gdState.busy = true;
-    var freed = 0, done = 0;
+    var freed = 0, done = 0, uploaded = 0, linked = 0;
+    var dupCache = {};
     var chain = Promise.resolve();
     jobs.forEach(function (j, idx) {
       chain = chain.then(function () {
@@ -3838,18 +4061,27 @@
           var pct = t ? Math.round(100 * l / t) : 100;
           if (progressEl) progressEl.textContent = 'Offloading ' + (idx + 1) + '/' + jobs.length + ': ' + label + ' (' + pct + '%)';
         };
-        onP(0, sz);
+        if (progressEl) progressEl.textContent = 'Checking Drive ' + (idx + 1) + '/' + jobs.length + ': ' + label;
         var chosen = gdPickSlot();
-        var run = j.type === 'item' ? gdOffloadCatalogItem(j.rec, chosen, onP) : gdOffloadPostItem(j.rec, chosen, onP);
-        return run.then(function () { freed += sz; done++; });
+        var run = j.type === 'item' ? gdOffloadCatalogItem(j.rec, chosen, onP, dupCache) : gdOffloadPostItem(j.rec, chosen, onP, dupCache);
+        return run.then(function (res) {
+          freed += sz; done++;
+          if (res && res._driveDuplicate) linked++; else uploaded++;
+        });
       });
     });
     chain.then(function () {
       return Promise.all([loadAll()].concat(gdConnectedSlots().map(function (s) { return gdRefreshAbout(s).catch(function () {}); })));
     }).then(function () {
       gdState.busy = false;
-      if (progressEl) progressEl.textContent = 'Offloaded ' + done + ' file' + (done === 1 ? '' : 's') + ' to Google Drive · Freed ' + fmtBytes(freed) + ' of browser storage!';
-      toast('Freed ' + fmtBytes(freed) + ' of browser storage');
+      if (linked > 0) {
+        var summary = (uploaded ? ('Uploaded ' + uploaded + ' · ') : '') + 'Linked ' + linked + ' already in Google Drive · Freed ' + fmtBytes(freed) + ' of browser storage!';
+        if (progressEl) progressEl.textContent = summary;
+        toast((uploaded ? ('Uploaded ' + uploaded + ' · ') : '') + linked + ' already in Drive (linked) · Freed ' + fmtBytes(freed));
+      } else {
+        if (progressEl) progressEl.textContent = 'Offloaded ' + done + ' file' + (done === 1 ? '' : 's') + ' to Google Drive · Freed ' + fmtBytes(freed) + ' of browser storage!';
+        toast('Freed ' + fmtBytes(freed) + ' of browser storage');
+      }
       renderVault();
     }).catch(function (e) {
       gdState.busy = false;
@@ -3867,23 +4099,38 @@
     var rootId = cfg.rootFolderId || GD_DEFAULT_VAULT_ID;
     var alb = albumName(albumId) || 'Ready to Post';
     gdState.busy = true;
-    var added = 0;
-    gdEnsureFolder(slot, 'Vault_Media', rootId)
-      .then(function (vm) { return gdEnsureFolder(slot, alb, vm); })
-      .then(function (albFid) {
-        var chain = Promise.resolve();
-        files.forEach(function (file, idx) {
-          chain = chain.then(function () {
-            var kind = /^video\//.test(file.type) ? 'video' : 'image';
-            if (progressEl) progressEl.textContent = 'Preparing thumbnail & uploading ' + (idx + 1) + '/' + files.length + ': ' + file.name;
-            return Promise.all([
-              makeThumb(file).catch(function () { return null; }),
-              kind === 'video' ? videoInfo(file).catch(function () { return { duration: 0 }; }) : Promise.resolve({ duration: 0 })
-            ]).then(function (meta) {
-              return gdUploadResumable(slot, file, file.name, file.type, albFid, function (l, t) {
-                var pct = t ? Math.round(100 * l / t) : 100;
-                if (progressEl) progressEl.textContent = 'Uploading ' + (idx + 1) + '/' + files.length + ' to ' + gdSlotEmail(slot, cfg) + ': ' + file.name + ' (' + pct + '%)';
-              }).then(function (df) {
+    var added = 0, linked = 0, skipped = 0, lastDupAcct = '';
+    var dupCache = {};
+    var albFidP = null;
+    function getAlbumFolder() {
+      if (!albFidP) {
+        albFidP = gdEnsureFolder(slot, 'Vault_Media', rootId).then(function (vm) { return gdEnsureFolder(slot, alb, vm); });
+      }
+      return albFidP;
+    }
+    getAll('items').then(function (existingItems) {
+      var existingIds = {};
+      (existingItems || []).forEach(function (it) { if (it && it.driveFileId) existingIds[it.driveFileId] = true; });
+      var chain = Promise.resolve();
+      files.forEach(function (file, idx) {
+        chain = chain.then(function () {
+          var kind = /^video\//.test(file.type) ? 'video' : 'image';
+          if (progressEl) progressEl.textContent = 'Checking Drive for duplicates (' + (idx + 1) + '/' + files.length + '): ' + file.name;
+          return gdFindDuplicateInDrive(file, slot, dupCache).then(function (dup) {
+            if (dup.match) {
+              var m = dup.match;
+              var df = m.file;
+              lastDupAcct = m.account;
+              if (existingIds[df.id]) {
+                skipped++;
+                if (progressEl) progressEl.textContent = 'Already in Drive (' + m.account + ') & Catalog — skipped ' + file.name;
+                return;
+              }
+              if (progressEl) progressEl.textContent = 'Already in Drive (' + m.account + ') — linking to Catalog: ' + file.name;
+              return Promise.all([
+                makeThumb(file).catch(function () { return null; }),
+                kind === 'video' ? videoInfo(file).catch(function () { return { duration: 0 }; }) : Promise.resolve({ duration: 0 })
+              ]).then(function (meta) {
                 var now = Date.now();
                 var item = Object.assign(defaults(), {
                   id: uid(),
@@ -3892,10 +4139,47 @@
                   albumId: albumId || (state.albums[0] ? state.albums[0].id : null),
                   blob: null,
                   thumb: meta[0],
+                  mime: file.type || df.mimeType || '',
+                  size: Number(df.size || file.size || 0),
+                  fileName: file.name,
+                  duration: (meta[1] && meta[1].duration) || 0,
+                  driveFileId: df.id,
+                  driveAccount: m.account,
+                  driveSlot: m.slot,
+                  driveWebViewLink: df.webViewLink || ('https://drive.google.com/file/d/' + df.id + '/view'),
+                  driveName: df.name || file.name,
+                  driveSize: Number(df.size || file.size || 0),
+                  driveSyncedAt: now,
+                  created: now + idx,
+                  updated: now + idx
+                });
+                return put('items', item).then(function () { existingIds[df.id] = true; linked++; });
+              });
+            }
+            if (progressEl) progressEl.textContent = 'Preparing thumbnail & uploading ' + (idx + 1) + '/' + files.length + ': ' + file.name;
+            return Promise.all([
+              getAlbumFolder(),
+              makeThumb(file).catch(function () { return null; }),
+              kind === 'video' ? videoInfo(file).catch(function () { return { duration: 0 }; }) : Promise.resolve({ duration: 0 })
+            ]).then(function (res) {
+              var albFid = res[0], thumb = res[1], vinfo = res[2];
+              return gdUploadResumable(slot, file, file.name, file.type, albFid, function (l, t) {
+                var pct = t ? Math.round(100 * l / t) : 100;
+                if (progressEl) progressEl.textContent = 'Uploading ' + (idx + 1) + '/' + files.length + ' to ' + gdSlotEmail(slot, cfg) + ': ' + file.name + ' (' + pct + '%)';
+              }).then(function (df) {
+                if (dupCache && dupCache[slot]) dupCache[slot].push(Object.assign({ md5Checksum: dup.md5, size: String(file.size) }, df));
+                var now = Date.now();
+                var item = Object.assign(defaults(), {
+                  id: uid(),
+                  kind: kind,
+                  title: file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ') || 'Untitled',
+                  albumId: albumId || (state.albums[0] ? state.albums[0].id : null),
+                  blob: null,
+                  thumb: thumb,
                   mime: file.type,
                   size: file.size,
                   fileName: file.name,
-                  duration: (meta[1] && meta[1].duration) || 0,
+                  duration: (vinfo && vinfo.duration) || 0,
                   driveFileId: df.id,
                   driveAccount: gdSlotEmail(slot, cfg),
                   driveSlot: slot,
@@ -3906,24 +4190,37 @@
                   created: now + idx,
                   updated: now + idx
                 });
-                return put('items', item).then(function () { added++; });
+                return put('items', item).then(function () { existingIds[df.id] = true; added++; });
               });
             });
           });
         });
-        return chain;
-      })
-      .then(function () { return Promise.all([loadAll(), gdRefreshAbout(slot).catch(function () {})]); })
+      });
+      return chain;
+    })
+      .then(function () { return Promise.all([loadAll(), added ? gdRefreshAbout(slot).catch(function () {}) : Promise.resolve()]); })
       .then(function () {
         gdState.busy = false;
-        if (progressEl) progressEl.textContent = 'Uploaded ' + added + ' file' + (added === 1 ? '' : 's') + ' straight to Google Drive (0 MB heavy blobs in browser).';
-        toast('Uploaded ' + added + ' to Drive + Catalog');
+        if (linked === 0 && skipped === 0) {
+          if (progressEl) progressEl.textContent = 'Uploaded ' + added + ' file' + (added === 1 ? '' : 's') + ' straight to Google Drive (0 MB heavy blobs in browser).';
+          toast('Uploaded ' + added + ' to Drive + Catalog');
+        } else {
+          var parts = [];
+          if (added) parts.push('Uploaded ' + added + ' new');
+          if (linked) parts.push('Linked ' + linked + ' already in Drive' + (added === 0 && skipped === 0 && lastDupAcct ? (' (' + lastDupAcct + ')') : ''));
+          if (skipped) parts.push('Skipped ' + skipped + ' already in Drive & Catalog' + (added === 0 && linked === 0 && lastDupAcct ? (' (' + lastDupAcct + ')') : ''));
+          var msg = parts.join(' · ') + '.';
+          if (progressEl) progressEl.textContent = msg;
+          toast(msg);
+        }
         renderVault();
       })
       .catch(function (e) {
         gdState.busy = false;
-        if (progressEl) progressEl.textContent = 'Upload failed: ' + (e && e.message || e);
+        var msg = 'Upload failed: ' + (e && e.message || e);
+        if (progressEl) progressEl.textContent = msg;
         toast('Drive upload failed: ' + (e && e.message || e));
+        if (added > 0 || linked > 0) loadAll().then(renderVault);
       });
   }
 
@@ -5117,6 +5414,24 @@
     var pb = PI_PLAYBOOK[feed.id] || {};
     var space = fd.spaces.length ? fd.spaces[Math.floor(Math.random() * fd.spaces.length)] : null;
     var idea = fd.ideas.length ? fd.ideas[Math.floor(Math.random() * fd.ideas.length)] : null;
+    if (feed.id === 'tiktok') {
+      var spaceName = space ? space.name : (pb.path || feed.platform);
+      var ideaText = idea ? idea.text : (pb.bestFormat || 'Post a fresh SFW clip');
+      piView.combo = {
+        feed: feed,
+        sfw: true,
+        space: spaceName,
+        idea: ideaText,
+        format: pb.bestFormat || 'Strict SFW short video',
+        cadence: pb.cadence || '',
+        pair: null,
+        vibe: null,
+        title: feed.platform + ' · ' + spaceName,
+        caption: ideaText,
+        tags: rpFormatTags(pb.tags || '', 'comma')
+      };
+      return piView.combo;
+    }
     var slot = W365_SLOTS[Math.floor(Math.random() * W365_SLOTS.length)];
     var pair = W365_PAIRS[slot.p] || W365_PAIRS[0];
     var vibe = w365Vibe(slot);
@@ -5285,8 +5600,12 @@
 
     var radarSpin = h('div', { class: 'pi-rcard pi-rspin' }, [
       h('div', { class: 'pi-rhead' }, [h('span', { class: 'pi-rkicker', text: '365 WHEEL × 22 FEEDS GENERATOR' }), h('b', { text: combo.feed.platform + ' › ' + combo.space })]),
-      h('div', { class: 'pi-combo-pair', text: 'Pair: ' + combo.pair.name + ' (' + combo.pair.cut + ' · ' + combo.pair.fam + ')' }),
-      h('div', { class: 'pi-combo-vibe', text: 'Vibe: ' + combo.vibe.t + ' — ' + combo.vibe.d }),
+      combo.pair
+        ? h('div', { class: 'pi-combo-pair', text: 'Pair: ' + combo.pair.name + ' (' + combo.pair.cut + ' · ' + combo.pair.fam + ')' })
+        : h('div', { class: 'pi-combo-pair', text: 'Format: ' + (combo.format || 'Strict SFW short video') }),
+      combo.vibe
+        ? h('div', { class: 'pi-combo-vibe', text: 'Vibe: ' + combo.vibe.t + ' — ' + combo.vibe.d })
+        : h('div', { class: 'pi-combo-vibe', text: 'Cadence: ' + (combo.cadence || 'Strict SFW only') }),
       h('div', { class: 'pi-combo-tip', text: 'Angle: ' + combo.idea }),
       h('div', { class: 'v-actions', style: 'margin-top:8px' }, [
         h('button', { type: 'button', class: 'v-btn small', text: '🎲 Spin New Idea', onclick: function () { piSpinCombo(); renderVault(); } }),
