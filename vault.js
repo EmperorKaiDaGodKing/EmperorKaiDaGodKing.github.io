@@ -2073,10 +2073,38 @@
           else { fallbackCopy(copyText); done(); }
         } }),
         h('button', { type: 'button', class: 'v-btn small', text: 'Show on Swatch Wall', onclick: function () {
-          w365.highlight = slot.p; w365.filter = 'all'; w365.q = ''; renderVault();
-          setTimeout(function () { var el = document.querySelector('.w-card.hl'); if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' }); }, 50);
+          w365.highlight = slot.p;
+          w365.filter = 'all';
+          w365.q = '';
+          wall.refresh();
+          scrollToHighlightedSwatch();
         } })
       ]));
+    }
+    function scrollToHighlightedSwatch() {
+      var el = wall.el.querySelector('.w-card-wrap.open') || wall.el.querySelector('.w-card.hl');
+      if (!el) return;
+      var topBar = root.querySelector('.v-top');
+      var topOffset = topBar ? topBar.offsetHeight + 12 : 72;
+      var rootRect = root.getBoundingClientRect();
+      var elRect = el.getBoundingClientRect();
+      var centeredTop = root.scrollTop + (elRect.top - rootRect.top) - Math.max(topOffset, (root.clientHeight - elRect.height) / 2);
+      var maxTop = Math.max(0, root.scrollHeight - root.clientHeight);
+      var dest = Math.max(0, Math.min(maxTop, Math.round(centeredTop)));
+      var startTop = root.scrollTop;
+      var reduceMotion = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+      if (!reduceMotion && typeof root.scrollTo === 'function') {
+        try { root.scrollTo({ top: dest, behavior: 'smooth' }); }
+        catch (e) { root.scrollTop = dest; }
+        setTimeout(function () {
+          if (state.root !== root || state.vaultTab !== 'wheel') return;
+          if (Math.abs(root.scrollTop - startTop) < 4 && Math.abs(dest - startTop) > 16) {
+            root.scrollTop = dest;
+          }
+        }, 220);
+      } else {
+        root.scrollTop = dest;
+      }
     }
     function fallbackCopy(t) {
       var ta = h('textarea', {}); ta.value = t; document.body.appendChild(ta); ta.select();
@@ -2159,13 +2187,14 @@
       legend
     ]);
 
+    var wall = w365Wall();
     var main = h('main', { class: 'v-main w-main' }, [
       h('div', { class: 'v-h1' }, [
         h('div', {}, [h('h2', { text: '365 Wheel' }), h('div', { class: 'v-sub', text: 'Spin the Wheel · 144 pairs × 15 shoot vibes = 365 unique picks · private' })])
       ]),
       h('section', { class: 'w-stage' }, [wheelCol, h('div', { class: 'w-side' }, [resultBox, histBox])]),
       w365Breakdown(),
-      w365Wall()
+      wall.el
     ]);
     root.appendChild(main);
     renderResult(); renderHist();
@@ -2280,13 +2309,19 @@
       })));
       box.appendChild(h('div', { class: 'w-muted', text: p.fam + ' · ' + p.pattern }));
     }
+    function refresh() {
+      search.value = w365.q;
+      drawChips();
+      drawGrid();
+    }
     search.addEventListener('input', function () { w365.q = search.value.trim().toLowerCase(); drawGrid(); });
-    drawChips(); drawGrid();
-    return h('section', { class: 'w-section' }, [
+    refresh();
+    var section = h('section', { class: 'w-section' }, [
       h('h3', { class: 'w-h3', text: 'Every Pair (144) · Swatch Wall' }),
       h('p', { class: 'w-muted', text: 'Grouped by color family, in the same order as your swatch wall. Star and gold label = non-thong cut. Badge = records. Tap a pair to see its wheel slots.' }),
       chips, search, count, grid
     ]);
+    return { el: section, refresh: refresh };
   }
 
   /* ---------- Remote Post tab (private post studio, drafts, launchpad & optional API/webhook relay) ---------- */
