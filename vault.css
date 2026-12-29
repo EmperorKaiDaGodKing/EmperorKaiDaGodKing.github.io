@@ -674,3 +674,20 @@ input[type=date].st-in{color-scheme:dark}
 .v-ptr.loading .v-ptr-ico{display:inline-block;animation:vPtrSpin .7s linear infinite}
 .v-ptr-ico{font-size:15px;line-height:1}
 @keyframes vPtrSpin{from{transform:rotate(0deg)}to{transform:rotate(360deg)}}
+
+/* ---------- Live Relay Sync pill ---------- */
+#vaultRoot .v-syncpill{flex:0 0 auto;display:inline-flex;align-items:center;gap:6px;height:34px;padding:0 11px;border-radius:999px;border:1px solid var(--v-line);background:rgba(212,175,55,.06);color:var(--v-muted);font-size:12.5px;font-weight:600;cursor:pointer;white-space:nowrap;line-height:1}
+#vaultRoot .v-syncpill:hover{border-color:var(--v-gold)}
+#vaultRoot .v-syncpill.ok{background:rgba(46,184,114,.14);border-color:rgba(74,222,128,.35);color:#86efac}
+#vaultRoot .v-syncpill.busy{background:rgba(212,175,55,.14);border-color:rgba(212,175,55,.45);color:var(--v-gold2)}
+#vaultRoot .v-syncpill.err{background:rgba(239,68,68,.14);border-color:rgba(248,113,113,.45);color:#fca5a5}
+#vaultRoot .v-syncdot{width:7px;height:7px;border-radius:999px;background:currentColor;flex-shrink:0}
+#vaultRoot .v-syncpill.ok .v-syncdot{animation:vSyncPulse 2.4s ease-in-out infinite}
+#vaultRoot .v-syncpill.busy .v-syncdot{animation:vSyncPulse .9s ease-in-out infinite}
+@keyframes vSyncPulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.38;transform:scale(.82)}}
+@media (prefers-reduced-motion:reduce){#vaultRoot .v-syncpill .v-syncdot{animation:none}}
+@media (max-width:560px){
+  #vaultRoot .v-syncpill{height:30px;padding:0 9px;font-size:11.5px;gap:5px}
+  #vaultRoot .v-syncdot{width:6px;height:6px}
+}
+

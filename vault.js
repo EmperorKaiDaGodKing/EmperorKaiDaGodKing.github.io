@@ -82,7 +82,12 @@
       return new Promise(function (resolve, reject) {
         var t = db.transaction(stores, mode);
         var result = fn(t);
-        t.oncomplete = function () { resolve(result && result.value !== undefined ? result.value : result); };
+        t.oncomplete = function () {
+          if (mode === 'readwrite' && !rsApplyingRemote && rsTouchesSyncStore(stores)) {
+            rsSchedulePush('idb');
+          }
+          resolve(result && result.value !== undefined ? result.value : result);
+        };
         t.onerror = function () { reject(t.error); };
         t.onabort = function () { reject(t.error); };
       });
@@ -91,7 +96,10 @@
   function reqP(r) { return new Promise(function (res, rej) { r.onsuccess = function () { res(r.result); }; r.onerror = function () { rej(r.error); }; }); }
   function getAll(store) { return openDB().then(function (db) { return reqP(db.transaction(store).objectStore(store).getAll()); }); }
   function put(store, val) { return tx(store, 'readwrite', function (t) { t.objectStore(store).put(val); }); }
-  function del(store, key) { return tx(store, 'readwrite', function (t) { t.objectStore(store).delete(key); }); }
+  function del(store, key) {
+    if (!rsApplyingRemote) rsRecordDelete(store, key);
+    return tx(store, 'readwrite', function (t) { t.objectStore(store).delete(key); });
+  }
   function getMeta(key) { return openDB().then(function (db) { return reqP(db.transaction('meta').objectStore('meta').get(key)); }); }
 
   function loadAll() {
@@ -578,12 +586,16 @@
       rpPendingRelayConnect = false;
       rpStartRelayConnect();
     }
-    loadAll().then(renderVault).catch(function (e) {
+    loadAll().then(function () {
+      renderVault();
+      rsStartLoop();
+    }).catch(function (e) {
       state.root.textContent = '';
       state.root.appendChild(h('div', { class: 'v-main' }, [h('p', { text: 'Could not open local storage in this browser: ' + (e && e.message || e) })]));
     });
   }
   function lock() {
+    rsStopLoop();
     rpPendingRelayConnect = false;
     state.unlocked = false;
     closeOverlays();
@@ -637,7 +649,12 @@
     opts = opts || {};
     var ov = h('div', { class: 'v-overlay' });
     var sheet = h('div', { class: 'v-sheet' + (opts.wide ? ' wide' : ''), role: 'dialog', 'aria-modal': 'true', 'aria-label': title });
-    var close = function () { ov.remove(); overlays = overlays.filter(function (o) { return o !== ov; }); if (opts.onClose) opts.onClose(); };
+    var close = function () {
+      ov.remove();
+      overlays = overlays.filter(function (o) { return o !== ov; });
+      if (opts.onClose) opts.onClose();
+      if (!overlays.length) rsFlushPendingRender();
+    };
     sheet.appendChild(h('div', { class: 'v-sheet-head' }, [
       h('h3', { text: title }),
       h('button', { class: 'v-x', type: 'button', 'aria-label': 'Close', onclick: close, text: '×' })
@@ -656,7 +673,13 @@
     return { close: close, sheet: sheet };
   }
   function closeOverlays() { overlays.forEach(function (o) { o.remove(); }); overlays = []; }
-  document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && overlays.length) { overlays[overlays.length - 1].remove(); overlays.pop(); } });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && overlays.length) {
+      overlays[overlays.length - 1].remove();
+      overlays.pop();
+      if (!overlays.length) rsFlushPendingRender();
+    }
+  });
 
   /* ---------- form controls ---------- */
   function field(label, control) { return h('div', { class: 'v-field' }, [h('label', { text: label }), control]); }
@@ -1222,6 +1245,7 @@
         var remove = h('button', { class: 'v-btn small danger', type: 'button', text: 'Delete', onclick: function () {
           if (remove.dataset.confirm !== '1') { remove.dataset.confirm = '1'; remove.textContent = count ? 'Delete? Items stay' : 'Confirm'; setTimeout(function () { remove.dataset.confirm = ''; remove.textContent = 'Delete'; }, 3000); return; }
           var fallback = state.albums.filter(function (x) { return x.id !== a.id; })[0];
+          rsRecordDelete('albums', a.id);
           tx(['albums', 'items'], 'readwrite', function (t) {
             t.objectStore('albums').delete(a.id);
             state.items.forEach(function (it) { if (it.albumId === a.id) t.objectStore('items').put(Object.assign({}, it, { albumId: fallback ? fallback.id : null, updated: Date.now() })); });
@@ -1381,6 +1405,23 @@
     nodes.push(prog);
 
     nodes.push(h('div', { class: 'v-sep' }));
+    nodes.push(h('div', { class: 'v-label', text: 'Automatic Relay Sync (Cross-Device)' }));
+    var rsCfg = rsGetConfig();
+    var rsMeta = rsLoadMeta();
+    var rsNote = h('p', { class: 'v-note', text: rsSummaryText(rsCfg, rsMeta) });
+    nodes.push(rsNote);
+    nodes.push(h('div', { class: 'v-detail-actions' }, rsCfg ? [
+      h('button', { class: 'v-btn primary small', type: 'button', text: 'Sync Now', onclick: function () {
+        rsNote.textContent = 'Syncing with relay…';
+        rsSyncNow(true).then(function () { rsNote.textContent = rsSummaryText(rsGetConfig(), rsLoadMeta()); });
+      } }),
+      h('button', { class: 'v-btn small', type: 'button', text: 'Relay Settings', onclick: function () { ref.close(); rpOpenConnections(); } })
+    ] : [
+      h('button', { class: 'v-btn primary small', type: 'button', text: 'Connect Relay', onclick: function () { ref.close(); rpStartRelayConnect(); } }),
+      h('button', { class: 'v-btn small', type: 'button', text: 'Relay Settings', onclick: function () { ref.close(); rpOpenConnections(); } })
+    ]));
+
+    nodes.push(h('div', { class: 'v-sep' }));
     nodes.push(h('div', { class: 'v-label', text: 'Google Drive 10 TB Cloud Storage & Sync' }));
     var gdLive = gdConnectedSlots().length;
     nodes.push(h('p', { class: 'v-note', text: gdLive ? (gdLive + ' of 2 Google Drive 5 TB accounts connected. Use Drive Cloud to sync across devices, offload local media, or import from 01_Media_Vault.') : 'Pool both 5 TB Google Drive accounts (kaidagodemperor@gmail.com + kaidagodstudio26@gmail.com) to bypass browser storage limits and sync across devices.' }));
@@ -1526,6 +1567,7 @@
         tab('drive', 'Drive Cloud')
       ]),
       h('div', { class: 'v-top-right' }, [
+        rsMakeTopPill(),
         h('button', { type: 'button', class: 'v-reloadbtn', onclick: triggerPageReload, title: 'Reload page', 'aria-label': 'Reload page', text: '↻' }),
         h('button', { type: 'button', class: 'v-lockbtn', onclick: lock, text: 'Hide / Lock' })
       ])
@@ -1613,6 +1655,7 @@
     if (touch !== false) data.overall.updated = Date.now();
     try { localStorage.setItem(ST_KEY, JSON.stringify(data)); } catch (e) { toast('Could not save in this browser'); }
     if (stRefs && stRefs.updated) stRefs.updated.textContent = stFmtUpdated(data.overall.updated);
+    if (!rsApplyingRemote && touch !== false) rsSchedulePush('status');
   }
   function stFmtUpdated(ts) {
     if (!ts) return 'Not edited yet';
@@ -1826,10 +1869,10 @@
     stRefs.list = h('div', { class: 'st-list' });
 
     var foot = h('div', { class: 'st-foot' }, [
-      h('p', { class: 'v-note', text: 'Private · saved only in this browser. Export JSON to keep a copy or move it to another device.' }),
+      h('p', { class: 'v-note', text: 'Private · auto-syncs across your devices via Relay when connected. Export JSON anytime for a backup.' }),
       h('button', { type: 'button', class: 'v-btn small danger', text: 'Reset defaults', onclick: function () {
         if (!confirm('Reset the Status & Insights tracker to its defaults? Your edits, numbers, and added profiles on this tab will be replaced.')) return;
-        try { localStorage.removeItem(ST_KEY); } catch (e) {}
+        stSave(stFresh(), true);
         stView = { filter: 'All', q: '' };
         renderVault(); toast('Tracker reset to defaults');
       } })
@@ -1903,7 +1946,10 @@
     try { var d = JSON.parse(localStorage.getItem(W365_KEY) || 'null'); if (d && Array.isArray(d.hist)) return d; } catch (e) {}
     return { hist: [], total: 0 };
   }
-  function w365Save(d) { try { localStorage.setItem(W365_KEY, JSON.stringify(d)); } catch (e) {} }
+  function w365Save(d) {
+    try { localStorage.setItem(W365_KEY, JSON.stringify(d)); } catch (e) {}
+    if (!rsApplyingRemote) rsSchedulePush('wheel');
+  }
   function w365SlotsForPair(pi) { return W365_SLOTS.filter(function (s) { return s.p === pi; }).map(function (s) { return s.n; }); }
   function w365Swatch(p, cls) {
     return h('span', { class: 'w-sw ' + (cls || ''), 'aria-hidden': 'true' }, p.hex.map(function (c) { return h('i', { style: 'background:' + c }); }));
@@ -2721,7 +2767,10 @@
           }).then(function (pr) {
             if (pr.ok) toast('Relay connected');
             else toast('Relay ping failed (HTTP ' + pr.status + ')' + (pr.status === 401 ? '. Tap Connect Relay to reconnect.' : ''));
-            if (state.unlocked) renderVault();
+            if (state.unlocked) {
+              renderVault();
+              if (pr.ok) rsSyncNow(false);
+            }
           }, function (pe) {
             toast('Relay ping failed: ' + (pe && pe.message || pe));
             if (state.unlocked) renderVault();
@@ -2738,6 +2787,770 @@
       try { history.replaceState(null, '', location.pathname + (qs2 ? ('?' + qs2) : '') + '#vault'); } catch (e) {}
       rpPendingRelayConnect = true;
     }
+  }
+
+  /* ---------- Automatic Cross-Device Relay Sync (/sync) ---------- */
+  var RS_META_KEY = 'kaidagod_relay_sync_v1';
+  var RS_POLL_INTERVAL_MS = 15000;
+  var RS_PUSH_DEBOUNCE_MS = 1500;
+  var RS_FOCUS_MIN_GAP_MS = 3000;
+  var RS_TOMBSTONE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+  var RS_TOMBSTONE_MAX = 200;
+  var RS_MAX_PAYLOAD_BYTES = 490 * 1024;
+  var RS_SYNC_STORES = { albums: true, items: true, posts: true };
+  var rsApplyingRemote = false;
+  var rsListenersBound = false;
+  var rsState = {
+    status: 'idle', // idle | off | syncing | synced | auth_error | offline | too_large
+    dirty: false,
+    inFlight: false,
+    pendingRender: false,
+    pollTimer: null,
+    tickTimer: null,
+    pushTimer: null,
+    lastCheckAt: 0,
+    lastError: ''
+  };
+
+  function rsTouchesSyncStore(stores) {
+    if (typeof stores === 'string') return !!RS_SYNC_STORES[stores];
+    if (Array.isArray(stores)) {
+      for (var i = 0; i < stores.length; i++) {
+        if (RS_SYNC_STORES[stores[i]]) return true;
+      }
+    }
+    return false;
+  }
+
+  function rsDetectDeviceTag() {
+    var ua = (navigator.userAgent || '');
+    var label = 'browser';
+    if (/iPad/i.test(ua) || (/Macintosh/i.test(ua) && navigator.maxTouchPoints > 1)) label = 'ipad';
+    else if (/iPhone|iPod/i.test(ua)) label = 'iphone';
+    else if (/Android/i.test(ua)) label = 'android';
+    else if (/Macintosh/i.test(ua)) label = 'mac';
+    else if (/Windows/i.test(ua)) label = 'windows';
+    var suffix = Math.random().toString(36).slice(2, 6);
+    return label + '-' + suffix;
+  }
+
+  function rsLoadMeta() {
+    var fallback = {
+      version: 0,
+      deviceId: '',
+      lastSyncedAt: 0,
+      lastRemoteDevice: '',
+      deleted: { albums: {}, items: {}, posts: {} }
+    };
+    try {
+      var raw = JSON.parse(localStorage.getItem(RS_META_KEY) || 'null');
+      if (raw && typeof raw === 'object') {
+        fallback.version = typeof raw.version === 'number' && raw.version >= 0 ? raw.version : 0;
+        fallback.deviceId = typeof raw.deviceId === 'string' ? raw.deviceId.slice(0, 64) : '';
+        fallback.lastSyncedAt = typeof raw.lastSyncedAt === 'number' ? raw.lastSyncedAt : 0;
+        fallback.lastRemoteDevice = typeof raw.lastRemoteDevice === 'string' ? raw.lastRemoteDevice : '';
+        if (raw.deleted && typeof raw.deleted === 'object') {
+          ['albums', 'items', 'posts'].forEach(function (k) {
+            if (raw.deleted[k] && typeof raw.deleted[k] === 'object') fallback.deleted[k] = raw.deleted[k];
+          });
+        }
+      }
+    } catch (e) {}
+    if (!fallback.deviceId) {
+      fallback.deviceId = rsDetectDeviceTag();
+      rsSaveMeta(fallback);
+    }
+    return fallback;
+  }
+
+  function rsSaveMeta(meta) {
+    try { localStorage.setItem(RS_META_KEY, JSON.stringify(meta)); } catch (e) {}
+  }
+
+  function rsPruneDeleted(delMap, maxEntries) {
+    var limit = maxEntries || RS_TOMBSTONE_MAX;
+    var cutoff = Date.now() - RS_TOMBSTONE_TTL_MS;
+    var out = { albums: {}, items: {}, posts: {} };
+    ['albums', 'items', 'posts'].forEach(function (store) {
+      var src = (delMap && delMap[store] && typeof delMap[store] === 'object') ? delMap[store] : {};
+      var entries = Object.keys(src).map(function (id) {
+        return { id: id, ts: Number(src[id]) || 0 };
+      }).filter(function (e) { return e.ts > cutoff; });
+      entries.sort(function (a, b) { return b.ts - a.ts; });
+      if (entries.length > limit) entries.length = limit;
+      entries.forEach(function (e) { out[store][e.id] = e.ts; });
+    });
+    return out;
+  }
+
+  function rsRecordDelete(store, id) {
+    if (!RS_SYNC_STORES[store] || !id) return;
+    var meta = rsLoadMeta();
+    meta.deleted = rsPruneDeleted(meta.deleted);
+    meta.deleted[store][String(id)] = Date.now();
+    rsSaveMeta(meta);
+  }
+
+  function rsGetConfig() {
+    var cfg = rpCfgLoad();
+    var rawUrl = (cfg && typeof cfg.webhookUrl === 'string') ? cfg.webhookUrl.trim() : '';
+    var rawSecret = (cfg && typeof cfg.webhookSecret === 'string') ? cfg.webhookSecret.trim() : '';
+    if (!rawUrl || !rawSecret) return null;
+    var isRelay = rawUrl.indexOf(RP_RELAY_ORIGIN + '/relay') === 0 ||
+      /^https:\/\/remote-post-relay-[^/]+\.(?:us-east1\.run\.app|a\.run\.app)\/relay\/?$/i.test(rawUrl);
+    if (!isRelay) return null;
+    var syncUrl = rawUrl.replace(/\/relay\/?$/, '/sync');
+    var authVal = rawSecret.indexOf(' ') < 0 ? ('Bearer ' + rawSecret) : rawSecret;
+    return { url: syncUrl, authHeader: authVal };
+  }
+
+  function rsStripBlobs(obj) {
+    var out = {};
+    if (!obj || typeof obj !== 'object') return out;
+    Object.keys(obj).forEach(function (k) {
+      if (k === 'blob' || k === 'thumb' || k === 'blobData' || k === 'thumbData' || k === 'mediaDataUrl') return;
+      out[k] = obj[k];
+    });
+    return out;
+  }
+
+  function rsByteLength(str) {
+    try {
+      if (typeof TextEncoder !== 'undefined') return new TextEncoder().encode(str).length;
+    } catch (e) {}
+    return str.length * 2;
+  }
+
+  function rsPackState() {
+    return loadAll().then(function () {
+      var meta = rsLoadMeta();
+      var packed = {
+        format: 'kaidagod_vault_relay_sync',
+        version: 1,
+        updatedAt: Date.now(),
+        albums: state.albums.map(function (a) {
+          return { id: a.id, name: a.name, order: a.order, created: a.created };
+        }),
+        items: state.items.map(rsStripBlobs),
+        posts: state.posts.map(rsStripBlobs),
+        statusTracker: stLoad(),
+        wheel365: w365Load(),
+        postIdeas: piLoad(),
+        deleted: rsPruneDeleted(meta.deleted)
+      };
+      var json = JSON.stringify(packed);
+      if (rsByteLength(json) > RS_MAX_PAYLOAD_BYTES) {
+        if (packed.wheel365 && Array.isArray(packed.wheel365.hist) && packed.wheel365.hist.length > 100) {
+          packed.wheel365 = Object.assign({}, packed.wheel365, { hist: packed.wheel365.hist.slice(-100) });
+        }
+        packed.deleted = rsPruneDeleted(packed.deleted, 50);
+      }
+      return packed;
+    });
+  }
+
+  function rsHasMeaningfulLocalData() {
+    if (state.items.length > 0 || state.posts.length > 0) return true;
+    var st = stLoad();
+    if (st && st.overall && st.overall.updated) return true;
+    var w = w365Load();
+    if (w && (w.total > 0 || (w.hist && w.hist.length > 0))) return true;
+    var pi = piLoad();
+    if (pi && pi.updated) return true;
+    return false;
+  }
+
+  function rsMergeStatusTracker(localSt, remoteSt) {
+    if (!remoteSt || !Array.isArray(remoteSt.profiles)) return { data: localSt, changed: false };
+    var lTs = (localSt && localSt.overall && Number(localSt.overall.updated)) || 0;
+    var rTs = (remoteSt && remoteSt.overall && Number(remoteSt.overall.updated)) || 0;
+    if (rTs > lTs) {
+      var merged = JSON.parse(JSON.stringify(remoteSt));
+      var remSet = {};
+      (merged.removedDefaults || []).concat((localSt && localSt.removedDefaults) || []).forEach(function (id) { remSet[id] = true; });
+      merged.removedDefaults = Object.keys(remSet);
+      var have = {};
+      merged.profiles.forEach(function (p) { if (p && p.id) have[p.id] = true; });
+      ((localSt && localSt.profiles) || []).forEach(function (lp) {
+        if (lp && lp.custom && lp.id && !have[lp.id] && !remSet[lp.id]) {
+          merged.profiles.push(lp);
+          have[lp.id] = true;
+        }
+      });
+      return { data: merged, changed: true };
+    }
+    // Even if local is newer overall, bring in custom profiles created on another device
+    var addedCustom = false;
+    var localCopy = JSON.parse(JSON.stringify(localSt));
+    var lHave = {};
+    var lRemoved = {};
+    (localCopy.removedDefaults || []).forEach(function (id) { lRemoved[id] = true; });
+    (localCopy.profiles || []).forEach(function (p) { if (p && p.id) lHave[p.id] = true; });
+    remoteSt.profiles.forEach(function (rp) {
+      if (rp && rp.custom && rp.id && !lHave[rp.id] && !lRemoved[rp.id]) {
+        localCopy.profiles.push(rp);
+        lHave[rp.id] = true;
+        addedCustom = true;
+      }
+    });
+    return { data: addedCustom ? localCopy : localSt, changed: addedCustom };
+  }
+
+  function rsMergeRemote(remote) {
+    if (!remote || typeof remote !== 'object') return Promise.resolve({ changed: false });
+    rsApplyingRemote = true;
+    return loadAll().then(function () {
+      var meta = rsLoadMeta();
+      var mergedDel = { albums: {}, items: {}, posts: {} };
+      ['albums', 'items', 'posts'].forEach(function (store) {
+        var lMap = (meta.deleted && meta.deleted[store]) || {};
+        var rMap = (remote.deleted && remote.deleted[store]) || {};
+        Object.keys(lMap).forEach(function (id) { mergedDel[store][id] = Number(lMap[id]) || 0; });
+        Object.keys(rMap).forEach(function (id) {
+          var rTs = Number(rMap[id]) || 0;
+          if (!mergedDel[store][id] || rTs > mergedDel[store][id]) mergedDel[store][id] = rTs;
+        });
+      });
+      mergedDel = rsPruneDeleted(mergedDel);
+      meta.deleted = mergedDel;
+      rsSaveMeta(meta);
+
+      var changed = false;
+      var localAlbumsById = {};
+      var localAlbumsByName = {};
+      state.albums.forEach(function (a) {
+        localAlbumsById[a.id] = a;
+        if (a.name) localAlbumsByName[String(a.name).toLowerCase()] = a;
+      });
+
+      var albumIdMap = {};
+      var putAlbums = [];
+      var delAlbums = [];
+      (Array.isArray(remote.albums) ? remote.albums : []).forEach(function (ra) {
+        if (!ra || !ra.id) return;
+        var raTs = Number(ra.created) || 0;
+        if (mergedDel.albums[ra.id] && mergedDel.albums[ra.id] > raTs) return;
+        if (localAlbumsById[ra.id]) {
+          albumIdMap[ra.id] = ra.id;
+          var curA = localAlbumsById[ra.id];
+          if (ra.name && ra.name !== curA.name && (Number(remote.updatedAt) || 0) > (Number(meta.lastSyncedAt) || 0)) {
+            putAlbums.push(Object.assign({}, curA, { name: ra.name, order: typeof ra.order === 'number' ? ra.order : curA.order }));
+            changed = true;
+          }
+        } else if (ra.name && localAlbumsByName[String(ra.name).toLowerCase()]) {
+          albumIdMap[ra.id] = localAlbumsByName[String(ra.name).toLowerCase()].id;
+        } else {
+          albumIdMap[ra.id] = ra.id;
+          putAlbums.push({ id: ra.id, name: ra.name || 'Album', order: typeof ra.order === 'number' ? ra.order : state.albums.length, created: raTs || Date.now() });
+          changed = true;
+        }
+      });
+      state.albums.forEach(function (la) {
+        if (mergedDel.albums[la.id] && mergedDel.albums[la.id] > (Number(la.created) || 0)) {
+          delAlbums.push(la.id);
+          changed = true;
+        }
+      });
+
+      var localItemsById = {};
+      state.items.forEach(function (it) { localItemsById[it.id] = it; });
+      var putItems = [];
+      var delItems = [];
+      (Array.isArray(remote.items) ? remote.items : []).forEach(function (ri) {
+        if (!ri || !ri.id) return;
+        var clean = rsStripBlobs(ri);
+        if (clean.albumId && albumIdMap[clean.albumId]) clean.albumId = albumIdMap[clean.albumId];
+        var rTs = Number(clean.updated || clean.created) || 0;
+        if (mergedDel.items[clean.id] && mergedDel.items[clean.id] > rTs) return;
+        var cur = localItemsById[clean.id];
+        if (!cur) {
+          putItems.push(clean);
+          changed = true;
+        } else {
+          var lTs = Number(cur.updated || cur.created) || 0;
+          if (rTs > lTs) {
+            if (cur.blob) clean.blob = cur.blob;
+            if (cur.thumb) clean.thumb = cur.thumb;
+            putItems.push(clean);
+            changed = true;
+          }
+        }
+      });
+      state.items.forEach(function (li) {
+        var lTs = Number(li.updated || li.created) || 0;
+        if (mergedDel.items[li.id] && mergedDel.items[li.id] > lTs) {
+          delItems.push(li.id);
+          changed = true;
+        }
+      });
+
+      var localPostsById = {};
+      state.posts.forEach(function (p) { localPostsById[p.id] = p; });
+      var putPosts = [];
+      var delPosts = [];
+      (Array.isArray(remote.posts) ? remote.posts : []).forEach(function (rp) {
+        if (!rp || !rp.id) return;
+        var clean = rsStripBlobs(rp);
+        var rTs = Number(clean.updated || clean.created) || 0;
+        if (mergedDel.posts[clean.id] && mergedDel.posts[clean.id] > rTs) return;
+        var cur = localPostsById[clean.id];
+        if (!cur) {
+          putPosts.push(clean);
+          changed = true;
+        } else {
+          var lTs = Number(cur.updated || cur.created) || 0;
+          if (rTs > lTs) {
+            if (cur.blob) clean.blob = cur.blob;
+            if (cur.thumb) clean.thumb = cur.thumb;
+            putPosts.push(clean);
+            changed = true;
+          }
+        }
+      });
+      state.posts.forEach(function (lp) {
+        var lTs = Number(lp.updated || lp.created) || 0;
+        if (mergedDel.posts[lp.id] && mergedDel.posts[lp.id] > lTs) {
+          delPosts.push(lp.id);
+          changed = true;
+        }
+      });
+
+      var dbP = (putAlbums.length || delAlbums.length || putItems.length || delItems.length || putPosts.length || delPosts.length)
+        ? tx(['albums', 'items', 'posts'], 'readwrite', function (t) {
+          putAlbums.forEach(function (a) { t.objectStore('albums').put(a); });
+          delAlbums.forEach(function (id) { t.objectStore('albums').delete(id); });
+          putItems.forEach(function (it) { t.objectStore('items').put(it); });
+          delItems.forEach(function (id) { t.objectStore('items').delete(id); });
+          putPosts.forEach(function (pt) { t.objectStore('posts').put(pt); });
+          delPosts.forEach(function (id) { t.objectStore('posts').delete(id); });
+        })
+        : Promise.resolve();
+
+      return dbP.then(function () {
+        if (remote.statusTracker) {
+          var stRes = rsMergeStatusTracker(stLoad(), remote.statusTracker);
+          if (stRes.changed) {
+            stSave(stRes.data, false);
+            changed = true;
+          }
+        }
+        if (remote.wheel365 && Array.isArray(remote.wheel365.hist)) {
+          var curW = w365Load();
+          var rLast = remote.wheel365.hist.length ? Number(remote.wheel365.hist[remote.wheel365.hist.length - 1].ts || 0) : 0;
+          var lLast = curW.hist.length ? Number(curW.hist[curW.hist.length - 1].ts || 0) : 0;
+          if ((Number(remote.wheel365.total) || 0) > (Number(curW.total) || 0) || rLast > lLast) {
+            w365Save(remote.wheel365);
+            changed = true;
+          }
+        }
+        if (remote.postIdeas && remote.postIdeas.feeds) {
+          var curPi = piLoad();
+          if ((Number(remote.postIdeas.updated) || 0) > (Number(curPi.updated) || 0)) {
+            piSave(remote.postIdeas, false);
+            changed = true;
+          }
+        }
+        if (!changed) return { changed: false };
+        return loadAll().then(function () { return { changed: true }; });
+      });
+    }).then(function (res) {
+      rsApplyingRemote = false;
+      return res;
+    }, function (err) {
+      rsApplyingRemote = false;
+      throw err;
+    });
+  }
+
+  function rsIsUserEditing() {
+    var el = document.activeElement;
+    if (!el) return false;
+    var tag = el.tagName;
+    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || !!el.isContentEditable;
+  }
+
+  function rsMaybeRenderVault() {
+    if (!state.unlocked || !state.root) return;
+    if (overlays.length > 0 || rsIsUserEditing()) {
+      rsState.pendingRender = true;
+      rsUpdateUi();
+      return;
+    }
+    rsState.pendingRender = false;
+    renderVault();
+  }
+
+  function rsFlushPendingRender() {
+    if (!rsState.pendingRender || !state.unlocked || !state.root) return;
+    if (overlays.length > 0 || rsIsUserEditing()) return;
+    rsState.pendingRender = false;
+    renderVault();
+  }
+
+  function rsFmtAgo(ts) {
+    if (!ts) return '';
+    var sec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+    if (sec < 8) return 'just now';
+    if (sec < 60) return sec + 's ago';
+    var min = Math.floor(sec / 60);
+    if (min < 60) return min + 'm ago';
+    var hr = Math.floor(min / 60);
+    if (hr < 24) return hr + 'h ago';
+    return new Date(ts).toLocaleDateString();
+  }
+
+  function rsSummaryText(cfg, meta) {
+    if (!cfg) return 'Not connected yet. Tap Connect Relay once on each device to automatically keep Status & Insights, drafts, posts, catalog metadata, 365 Wheel, and Post Ideas in sync.';
+    if (rsState.status === 'auth_error') return 'Relay site key expired or revoked. Tap Relay Settings → Connect Relay to reconnect this device.';
+    if (rsState.status === 'too_large') return 'Vault metadata exceeded the 512 KB sync limit. Use Export Backup or Drive Cloud for large archives.';
+    if (rsState.status === 'offline') return 'Relay sync is waiting for connection and will retry automatically.';
+    var parts = ['Connected to your relay'];
+    if (meta && meta.version > 0) parts.push('v' + meta.version);
+    if (meta && meta.lastSyncedAt) parts.push('synced ' + rsFmtAgo(meta.lastSyncedAt));
+    if (meta && meta.deviceId) parts.push('device: ' + meta.deviceId);
+    return parts.join(' · ') + '. Changes sync automatically across iPhone and iPad.';
+  }
+
+  function rsPillInfo() {
+    var cfg = rsGetConfig();
+    var meta = rsLoadMeta();
+    if (!cfg) return { cls: 'off', label: 'Sync off', title: 'Tap to connect your relay for automatic cross-device sync' };
+    if (rsState.status === 'auth_error') return { cls: 'err', label: 'Reconnect', title: 'Relay key rejected (401). Tap to reconnect.' };
+    if (rsState.status === 'too_large') return { cls: 'err', label: 'Sync full', title: 'Sync payload over 512 KB limit' };
+    if (rsState.status === 'offline') return { cls: 'err', label: 'Offline', title: 'Sync paused while offline — tap to retry' };
+    if (rsState.status === 'syncing' || rsState.inFlight) return { cls: 'busy', label: 'Syncing…', title: 'Syncing Vault state with relay…' };
+    var ago = meta.lastSyncedAt ? (' · synced ' + rsFmtAgo(meta.lastSyncedAt)) : '';
+    var ver = meta.version > 0 ? (' (v' + meta.version + ')') : '';
+    return { cls: 'ok', label: 'Synced', title: 'Relay live sync active' + ver + ago + ' — tap to sync now' };
+  }
+
+  function rsUpdateUi() {
+    if (!state.root) return;
+    var pills = state.root.querySelectorAll('.v-syncpill');
+    if (!pills.length) return;
+    var info = rsPillInfo();
+    for (var i = 0; i < pills.length; i++) {
+      var p = pills[i];
+      p.className = 'v-syncpill ' + info.cls;
+      p.title = info.title;
+      p.setAttribute('aria-label', info.title);
+      var lbl = p.querySelector('.v-synclbl');
+      if (lbl) lbl.textContent = info.label;
+    }
+  }
+
+  function rsMakeTopPill() {
+    var info = rsPillInfo();
+    return h('button', {
+      type: 'button',
+      class: 'v-syncpill ' + info.cls,
+      title: info.title,
+      'aria-label': info.title,
+      onclick: function () {
+        if (!rsGetConfig() || rsState.status === 'auth_error') {
+          rpOpenConnections();
+          return;
+        }
+        rsSyncNow(true);
+      }
+    }, [
+      h('span', { class: 'v-syncdot', 'aria-hidden': 'true' }),
+      h('span', { class: 'v-synclbl', text: info.label })
+    ]);
+  }
+
+  function rsPull(opts) {
+    opts = opts || {};
+    var cfg = rsGetConfig();
+    if (!cfg) {
+      rsState.status = 'off';
+      rsUpdateUi();
+      return Promise.resolve({ ok: false, reason: 'off' });
+    }
+    if (rsState.inFlight && !opts.allowConcurrent) {
+      return Promise.resolve({ ok: false, reason: 'busy' });
+    }
+    rsState.inFlight = true;
+    rsState.lastCheckAt = Date.now();
+    if (!opts.silent) {
+      rsState.status = 'syncing';
+      rsUpdateUi();
+    }
+    return fetch(cfg.url, {
+      method: 'GET',
+      cache: 'no-store',
+      headers: { Authorization: cfg.authHeader }
+    }).then(function (r) {
+      if (r.status === 401) {
+        rsState.status = 'auth_error';
+        rsState.lastError = 'HTTP 401';
+        rsUpdateUi();
+        return { ok: false, reason: 'auth_error' };
+      }
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json().then(function (d) {
+        var meta = rsLoadMeta();
+        if (!d || !d.exists) {
+          meta.version = 0;
+          meta.lastSyncedAt = Date.now();
+          rsSaveMeta(meta);
+          rsState.status = 'synced';
+          rsState.lastError = '';
+          rsUpdateUi();
+          if ((opts.pushIfEmpty || rsState.dirty) && rsHasMeaningfulLocalData()) {
+            rsState.inFlight = false;
+            return rsPush({ silent: opts.silent });
+          }
+          return { ok: true, changed: false };
+        }
+        var shouldMerge = opts.force || d.version !== meta.version || !meta.lastSyncedAt;
+        if (!shouldMerge) {
+          meta.lastSyncedAt = Date.now();
+          rsSaveMeta(meta);
+          rsState.status = 'synced';
+          rsState.lastError = '';
+          rsUpdateUi();
+          if (rsState.dirty) {
+            rsState.inFlight = false;
+            return rsPush({ silent: opts.silent });
+          }
+          return { ok: true, changed: false };
+        }
+        return rsMergeRemote(d.state).then(function (merged) {
+          var freshMeta = rsLoadMeta();
+          freshMeta.version = typeof d.version === 'number' ? d.version : freshMeta.version;
+          freshMeta.lastSyncedAt = Date.now();
+          freshMeta.lastRemoteDevice = d.deviceId || '';
+          rsSaveMeta(freshMeta);
+          rsState.status = 'synced';
+          rsState.lastError = '';
+          if (merged && merged.changed) rsMaybeRenderVault();
+          else rsUpdateUi();
+          if (rsState.dirty) {
+            rsState.inFlight = false;
+            return rsPush({ silent: opts.silent });
+          }
+          return { ok: true, changed: !!(merged && merged.changed) };
+        });
+      });
+    }).catch(function (err) {
+      rsState.status = 'offline';
+      rsState.lastError = (err && err.message) ? String(err.message) : 'Network error';
+      rsUpdateUi();
+      return { ok: false, reason: 'offline' };
+    }).then(function (result) {
+      rsState.inFlight = false;
+      rsUpdateUi();
+      return result;
+    });
+  }
+
+  function rsPush(opts) {
+    opts = opts || {};
+    var attempt = opts.attempt || 0;
+    var cfg = rsGetConfig();
+    if (!cfg) {
+      rsState.status = 'off';
+      rsUpdateUi();
+      return Promise.resolve({ ok: false, reason: 'off' });
+    }
+    if (rsState.inFlight && attempt === 0) {
+      rsState.dirty = true;
+      return Promise.resolve({ ok: false, reason: 'busy' });
+    }
+    rsState.inFlight = true;
+    rsState.status = 'syncing';
+    rsUpdateUi();
+    return rsPackState().then(function (packed) {
+      var meta = rsLoadMeta();
+      var bodyObj = {
+        state: packed,
+        expectedVersion: meta.version,
+        deviceId: meta.deviceId
+      };
+      var bodyStr = JSON.stringify(bodyObj);
+      if (rsByteLength(bodyStr) > 510 * 1024) {
+        rsState.status = 'too_large';
+        rsState.dirty = false;
+        rsUpdateUi();
+        return { ok: false, reason: 'too_large' };
+      }
+      var fetchOpts = {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: cfg.authHeader
+        },
+        body: bodyStr
+      };
+      if (opts.keepalive && rsByteLength(bodyStr) < 60 * 1024) {
+        fetchOpts.keepalive = true;
+      }
+      return fetch(cfg.url, fetchOpts).then(function (r) {
+        if (r.status === 401) {
+          rsState.status = 'auth_error';
+          rsUpdateUi();
+          return { ok: false, reason: 'auth_error' };
+        }
+        if (r.status === 413) {
+          rsState.status = 'too_large';
+          rsState.dirty = false;
+          rsUpdateUi();
+          return { ok: false, reason: 'too_large' };
+        }
+        return r.json().catch(function () { return null; }).then(function (d) {
+          if (r.status === 409 && d && typeof d.version === 'number') {
+            return rsMergeRemote(d.state).then(function (merged) {
+              var freshMeta = rsLoadMeta();
+              freshMeta.version = d.version;
+              freshMeta.lastSyncedAt = Date.now();
+              freshMeta.lastRemoteDevice = d.deviceId || '';
+              rsSaveMeta(freshMeta);
+              if (merged && merged.changed) rsMaybeRenderVault();
+              if (attempt < 2) {
+                return rsPush({ silent: opts.silent, attempt: attempt + 1 });
+              }
+              rsState.dirty = true;
+              rsState.status = 'synced';
+              rsUpdateUi();
+              return { ok: false, reason: 'conflict' };
+            });
+          }
+          if (!r.ok || !d || !d.ok) throw new Error('HTTP ' + r.status);
+          var freshMeta = rsLoadMeta();
+          freshMeta.version = typeof d.version === 'number' ? d.version : (freshMeta.version + 1);
+          freshMeta.lastSyncedAt = Date.now();
+          freshMeta.lastRemoteDevice = d.deviceId || freshMeta.deviceId;
+          rsSaveMeta(freshMeta);
+          rsState.dirty = false;
+          rsState.status = 'synced';
+          rsState.lastError = '';
+          rsUpdateUi();
+          return { ok: true, version: freshMeta.version };
+        });
+      });
+    }).catch(function (err) {
+      rsState.dirty = true;
+      rsState.status = 'offline';
+      rsState.lastError = (err && err.message) ? String(err.message) : 'Network error';
+      rsUpdateUi();
+      return { ok: false, reason: 'offline' };
+    }).then(function (result) {
+      if (attempt === 0) rsState.inFlight = false;
+      rsUpdateUi();
+      return result;
+    });
+  }
+
+  function rsSchedulePush() {
+    if (rsApplyingRemote) return;
+    if (!rsGetConfig()) return;
+    rsState.dirty = true;
+    if (rsState.pushTimer) clearTimeout(rsState.pushTimer);
+    rsState.pushTimer = setTimeout(function () {
+      rsState.pushTimer = null;
+      if (rsState.dirty) rsPush({ silent: true });
+    }, RS_PUSH_DEBOUNCE_MS);
+  }
+
+  function rsFlushPendingPush(keepalive) {
+    if (rsState.pushTimer) {
+      clearTimeout(rsState.pushTimer);
+      rsState.pushTimer = null;
+    }
+    if (rsState.dirty && rsGetConfig()) {
+      return rsPush({ silent: true, keepalive: !!keepalive });
+    }
+    return Promise.resolve();
+  }
+
+  function rsSyncNow(interactive) {
+    if (!rsGetConfig()) {
+      rsState.status = 'off';
+      rsUpdateUi();
+      if (interactive) toast('Connect your relay first to enable automatic sync.');
+      return Promise.resolve({ ok: false, reason: 'off' });
+    }
+    if (rsState.pushTimer) {
+      clearTimeout(rsState.pushTimer);
+      rsState.pushTimer = null;
+    }
+    var p = rsState.dirty
+      ? rsPush({ silent: !interactive })
+      : rsPull({ silent: !interactive, pushIfEmpty: true, force: !!interactive });
+    return p.then(function (res) {
+      if (interactive) {
+        if (res && res.ok) toast(res.changed ? 'Synced latest updates from relay' : 'Vault is up to date');
+        else if (res && res.reason === 'auth_error') toast('Relay key expired — tap Connect Relay to reconnect');
+        else if (res && res.reason === 'too_large') toast('Sync payload is over 512 KB — use Export Backup');
+        else if (res && res.reason !== 'busy') toast('Could not reach relay right now');
+      }
+      return res;
+    });
+  }
+
+  function rsStartLoop() {
+    rsStopLoop(true);
+    if (!rsGetConfig()) {
+      rsState.status = 'off';
+      rsUpdateUi();
+      return;
+    }
+    rsPull({ silent: true, pushIfEmpty: true });
+    rsState.pollTimer = setInterval(function () {
+      if (!state.unlocked || document.hidden) return;
+      if (!rsGetConfig()) {
+        rsState.status = 'off';
+        rsUpdateUi();
+        return;
+      }
+      if (rsState.dirty) rsPush({ silent: true });
+      else rsPull({ silent: true });
+    }, RS_POLL_INTERVAL_MS);
+    rsState.tickTimer = setInterval(function () {
+      if (state.unlocked && !document.hidden) rsUpdateUi();
+    }, 10000);
+  }
+
+  function rsStopLoop(skipFlush) {
+    if (!skipFlush) rsFlushPendingPush(false);
+    if (rsState.pollTimer) { clearInterval(rsState.pollTimer); rsState.pollTimer = null; }
+    if (rsState.tickTimer) { clearInterval(rsState.tickTimer); rsState.tickTimer = null; }
+  }
+
+  function rsBindListeners() {
+    if (rsListenersBound) return;
+    rsListenersBound = true;
+    document.addEventListener('visibilitychange', function () {
+      if (document.hidden) {
+        rsFlushPendingPush(true);
+        return;
+      }
+      if (state.unlocked && rsGetConfig()) {
+        if (rsState.dirty) rsPush({ silent: true });
+        else rsPull({ silent: true });
+      }
+    });
+    window.addEventListener('pagehide', function () {
+      rsFlushPendingPush(true);
+    });
+    window.addEventListener('focus', function () {
+      if (state.unlocked && !document.hidden && rsGetConfig() && Date.now() - rsState.lastCheckAt >= RS_FOCUS_MIN_GAP_MS) {
+        if (rsState.dirty) rsPush({ silent: true });
+        else rsPull({ silent: true });
+      }
+    });
+    window.addEventListener('online', function () {
+      if (state.unlocked && rsGetConfig()) {
+        if (rsState.dirty) rsPush({ silent: true });
+        else rsPull({ silent: true });
+      }
+    });
+    document.addEventListener('focusout', function () {
+      if (rsState.pendingRender) {
+        setTimeout(rsFlushPendingRender, 80);
+      }
+    });
   }
   function rpPushWebhook(post, action, cfg, statusEl, btn) {
     var url = stSafeUrl(cfg.webhookUrl || '');
@@ -2928,6 +3741,7 @@
                 cfg = c;
                 rpCfgSave(c);
                 renderVault();
+                rsStartLoop();
                 whStatus.textContent = 'Relay responded HTTP ' + r.status + ' OK (saved)';
               } else {
                 whStatus.textContent = 'Relay returned HTTP ' + r.status + (r.status === 401 ? '. Tap Connect Relay to reconnect.' : '');
@@ -2936,7 +3750,7 @@
             .catch(function (e) { whStatus.textContent = 'Ping failed (check URL or CORS): ' + (e && e.message || e); });
         } }),
         cfg.webhookUrl ? h('button', { type: 'button', class: 'v-btn small danger', text: 'Clear Webhook', onclick: function () {
-          cfg.webhookUrl = ''; cfg.webhookSecret = ''; whUrl.value = ''; whSecret.value = ''; rpCfgSave(cfg); whStatus.textContent = 'Webhook cleared.'; renderVault();
+          cfg.webhookUrl = ''; cfg.webhookSecret = ''; whUrl.value = ''; whSecret.value = ''; rpCfgSave(cfg); rsStopLoop(true); rsState.status = 'off'; whStatus.textContent = 'Webhook cleared.'; renderVault();
         } }) : null
       ]),
       whStatus,
@@ -2949,6 +3763,7 @@
           rpCfgSave(readDraftCfg());
           if (ref) ref.close();
           renderVault();
+          rsStartLoop();
           toast('Remote connections saved');
         } })
       ])
@@ -5498,6 +6313,7 @@
   function piSave(data, touch) {
     if (touch !== false) data.updated = Date.now();
     try { localStorage.setItem(PI_KEY, JSON.stringify(data)); } catch (e) { toast('Could not save Post Ideas in this browser'); }
+    if (!rsApplyingRemote && touch !== false) rsSchedulePush('ideas');
   }
   function piEnsureFeed(data, id) {
     if (!data.feeds[id]) data.feeds[id] = { spaces: [], ideas: [], note: '' };
@@ -5894,10 +6710,10 @@
     drawGrid();
 
     var foot = h('div', { class: 'st-foot' }, [
-      h('p', { class: 'v-note', text: 'Private · custom communities, starred focus ideas & notes save in this browser and sync with Drive Cloud.' }),
+      h('p', { class: 'v-note', text: 'Private · custom communities, starred focus ideas & notes auto-sync across devices via Relay when connected.' }),
       h('button', { type: 'button', class: 'v-btn small danger', text: 'Reset Defaults', onclick: function () {
         if (!confirm('Reset Post Ideas to the default 22-link playbook? Your custom communities and ideas will be cleared.')) return;
-        try { localStorage.removeItem(PI_KEY); } catch (e) {}
+        piSave(piFresh(), true);
         piView = { filter: 'All', q: '', combo: null };
         renderVault();
         toast('Post Ideas reset to defaults');
@@ -6036,6 +6852,7 @@
       if (savedTab && PTR_VALID_TABS.indexOf(savedTab) >= 0) state.vaultTab = savedTab;
     } catch (e) {}
     rpHandleRelayReturn();
+    rsBindListeners();
     initPullToRefresh();
     var crown = document.querySelector('.crown');
     if (crown) {
