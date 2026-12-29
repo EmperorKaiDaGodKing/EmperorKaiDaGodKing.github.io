@@ -604,6 +604,7 @@
     state.urls.forEach(function (u) { URL.revokeObjectURL(u); });
     state.urls.clear();
     rpClearTempUrls();
+    gpCleanup();
     setHash(false);
     window.scrollTo(0, 0);
   }
@@ -1494,6 +1495,7 @@
     if (state.vaultTab === 'post') { renderPostTab(root); root.scrollTop = scrollY; return; }
     if (state.vaultTab === 'ideas') { renderIdeasTab(root); root.scrollTop = scrollY; return; }
     if (state.vaultTab === 'drive') { renderDriveTab(root); root.scrollTop = scrollY; return; }
+    if (state.vaultTab === 'photos') { renderPhotosTab(root); root.scrollTop = scrollY; return; }
     root.appendChild(vaultRevealActiveTab(vaultTopBar('catalog')));
 
     var items = state.items;
@@ -1564,7 +1566,8 @@
         tab('wheel', '365 Wheel'),
         tab('post', 'Remote Post'),
         tab('ideas', 'Post Ideas'),
-        tab('drive', 'Drive Cloud')
+        tab('drive', 'Drive Cloud'),
+        tab('photos', 'Photos')
       ]),
       h('div', { class: 'v-top-right' }, [
         rsMakeTopPill(),
@@ -5914,6 +5917,927 @@
     ]));
   }
 
+  /* ---------- Google Photos Picker Tab (Cloud Album Picker & Viewer) ---------- */
+  var GP_TOK_KEY = 'kaidagod_vault_photos_tok_v1';
+  var GP_SES_KEY = 'kaidagod_vault_photos_ses_v1';
+  var GP_SCOPE = 'https://www.googleapis.com/auth/photospicker.mediaitems.readonly';
+  var GP_API = 'https://photospicker.googleapis.com/v1';
+  var gpState = {
+    slot: 'emperor',
+    session: null,
+    items: [],
+    waiting: false,
+    loading: false,
+    err: '',
+    mediaFilter: 'all',
+    q: '',
+    selected: {},
+    pollTimer: null,
+    pollInFlight: false,
+    pickerWin: null,
+    thumbUrls: new Map(),
+    thumbQueue: [],
+    thumbActive: 0,
+    listenersBound: false,
+    restored: false
+  };
+
+  function gpTokensLoad() {
+    try { return JSON.parse(sessionStorage.getItem(GP_TOK_KEY) || '{}') || {}; } catch (e) { return {}; }
+  }
+  function gpTokensSave(map) {
+    try { sessionStorage.setItem(GP_TOK_KEY, JSON.stringify(map)); } catch (e) {}
+  }
+  function gpActiveToken(slot) {
+    var t = gpTokensLoad()[slot];
+    if (!t || !t.accessToken) return null;
+    if (Date.now() > (t.expiresAt || 0) - 60000) return null;
+    return t.accessToken;
+  }
+  function gpConnectedSlots() {
+    return GD_SLOTS.map(function (s) { return s.key; }).filter(function (k) { return !!gpActiveToken(k); });
+  }
+  function gpPickSlot(preferred) {
+    if (preferred && gpActiveToken(preferred)) return preferred;
+    var live = gpConnectedSlots();
+    return live.length ? live[0] : null;
+  }
+  function gpParseDurationMs(str, fallbackMs) {
+    if (typeof str === 'string') {
+      var m = /^(\d+(?:\.\d+)?)s$/.exec(str.trim());
+      if (m) return Math.round(parseFloat(m[1]) * 1000);
+    }
+    return fallbackMs;
+  }
+  function gpSessionExpired(ses) {
+    if (!ses || !ses.expireTime) return false;
+    var t = Date.parse(ses.expireTime);
+    return !isNaN(t) && Date.now() >= t;
+  }
+  function gpFmtTimeLeft(iso) {
+    if (!iso) return '—';
+    var t = Date.parse(iso);
+    if (isNaN(t)) return 'Active';
+    var diff = t - Date.now();
+    if (diff <= 0) return 'Expired';
+    var mins = Math.ceil(diff / 60000);
+    if (mins < 60) return mins + 'm left';
+    var hrs = Math.floor(mins / 60);
+    var rem = mins % 60;
+    return hrs + 'h ' + rem + 'm left';
+  }
+  function gpSaveSessionCache() {
+    try {
+      if (!gpState.session) { sessionStorage.removeItem(GP_SES_KEY); return; }
+      sessionStorage.setItem(GP_SES_KEY, JSON.stringify({
+        slot: gpState.slot,
+        session: gpState.session,
+        items: gpState.items
+      }));
+    } catch (e) {}
+  }
+  function gpRestoreSessionCache() {
+    if (gpState.restored) return;
+    gpState.restored = true;
+    try {
+      var raw = JSON.parse(sessionStorage.getItem(GP_SES_KEY) || 'null');
+      if (!raw || !raw.session || !raw.session.id) return;
+      if (gpSessionExpired(raw.session)) { sessionStorage.removeItem(GP_SES_KEY); return; }
+      if (!gpActiveToken(raw.slot)) return;
+      gpState.slot = raw.slot;
+      gpState.session = raw.session;
+      gpState.items = Array.isArray(raw.items) ? raw.items : [];
+      if (!raw.session.mediaItemsSet) {
+        gpState.waiting = true;
+        gpSchedulePoll(2500);
+      }
+    } catch (e) {}
+  }
+  function gpRevokeThumbUrls() {
+    gpState.thumbUrls.forEach(function (u) { try { URL.revokeObjectURL(u); } catch (e) {} });
+    gpState.thumbUrls.clear();
+    gpState.thumbQueue = [];
+  }
+  function gpStopPoll() {
+    if (gpState.pollTimer) { clearTimeout(gpState.pollTimer); gpState.pollTimer = null; }
+    gpState.pollInFlight = false;
+  }
+  function gpCleanup() {
+    gpStopPoll();
+    gpState.waiting = false;
+    gpState.pickerWin = null;
+    gpRevokeThumbUrls();
+  }
+  function gpBindListeners() {
+    if (gpState.listenersBound) return;
+    gpState.listenersBound = true;
+    function resumeCheck() {
+      if (!state.unlocked || !gpState.waiting || !gpState.session) return;
+      gpPollOnce();
+    }
+    document.addEventListener('visibilitychange', function () {
+      if (!document.hidden) resumeCheck();
+    });
+    window.addEventListener('focus', resumeCheck);
+  }
+  function gpFetch(slot, url, opts) {
+    var tok = gpActiveToken(slot);
+    if (!tok) return Promise.reject(new Error('Google Photos (' + gdSlotEmail(slot) + ') is not connected. Tap Connect Google Photos first.'));
+    opts = Object.assign({}, opts || {});
+    opts.headers = Object.assign({}, opts.headers || {}, { Authorization: 'Bearer ' + tok });
+    return fetch(url, opts).then(function (r) {
+      if (r.status === 401) {
+        var map = gpTokensLoad();
+        delete map[slot];
+        gpTokensSave(map);
+        throw new Error('Google Photos session expired for ' + gdSlotEmail(slot) + '. Tap Connect Google Photos to refresh.');
+      }
+      return r;
+    });
+  }
+  function gpConnect(slot) {
+    var cfg = gdCfgLoad();
+    if (!cfg.clientId || !cfg.clientId.trim()) {
+      toast('Paste your Google OAuth Web Client ID in Setup first.');
+      return Promise.reject(new Error('Missing OAuth Client ID'));
+    }
+    var hint = gdSlotEmail(slot, cfg);
+    return gdLoadGIS().then(function () {
+      return new Promise(function (resolve, reject) {
+        try {
+          var tc = window.google.accounts.oauth2.initTokenClient({
+            client_id: cfg.clientId.trim(),
+            scope: GP_SCOPE,
+            hint: hint,
+            callback: function (resp) {
+              if (resp && resp.error) { reject(new Error(resp.error_description || resp.error)); return; }
+              if (!resp || !resp.access_token) { reject(new Error('No access token returned.')); return; }
+              var map = gpTokensLoad();
+              map[slot] = { accessToken: resp.access_token, expiresAt: Date.now() + (Number(resp.expires_in || 3600) * 1000) };
+              gpTokensSave(map);
+              resolve(resp.access_token);
+            },
+            error_callback: function (err) {
+              reject(new Error((err && err.message) || 'Google sign-in popup closed or blocked.'));
+            }
+          });
+          tc.requestAccessToken({ prompt: 'consent', login_hint: hint });
+        } catch (e) { reject(e); }
+      });
+    }).then(function (tok) {
+      gpState.slot = slot;
+      gpState.err = '';
+      toast('Connected Google Photos (' + hint + ')');
+      if (state.vaultTab === 'photos') renderVault();
+      return tok;
+    }).catch(function (e) {
+      toast('Google Photos connect failed: ' + (e && e.message || e));
+      throw e;
+    });
+  }
+  function gpDisconnect(slot) {
+    var tok = gpActiveToken(slot);
+    var map = gpTokensLoad();
+    delete map[slot];
+    gpTokensSave(map);
+    if (gpState.session && gpState.slot === slot) {
+      gpStopPoll();
+      gpState.waiting = false;
+      gpState.session = null;
+      gpState.items = [];
+      gpState.selected = {};
+      gpRevokeThumbUrls();
+      gpSaveSessionCache();
+    }
+    if (tok && window.google && window.google.accounts && window.google.accounts.oauth2 && window.google.accounts.oauth2.revoke) {
+      try { window.google.accounts.oauth2.revoke(tok, function () {}); } catch (e) {}
+    }
+    toast('Disconnected Google Photos (' + gdSlotEmail(slot) + ')');
+    if (state.vaultTab === 'photos') renderVault();
+  }
+  function gpDeleteSession(slot, sessionId) {
+    if (!sessionId || !gpActiveToken(slot)) return Promise.resolve();
+    return gpFetch(slot, GP_API + '/sessions/' + encodeURIComponent(sessionId), { method: 'DELETE' }).catch(function () {});
+  }
+  function gpCreateSession(slot) {
+    return gpFetch(slot, GP_API + '/sessions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({})
+    }).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (d) {
+        if (!r.ok) {
+          var msg = (d && d.error && d.error.message) || ('HTTP ' + r.status);
+          if (r.status === 403 && /disabled|not been used|photospicker/i.test(msg)) {
+            msg += ' — Enable "Google Photos Picker API" in Google Cloud Console on your OAuth project.';
+          }
+          throw new Error(msg);
+        }
+        return d;
+      });
+    });
+  }
+  function gpListMediaItems(slot, sessionId) {
+    var all = [];
+    function page(tok) {
+      var url = GP_API + '/mediaItems?sessionId=' + encodeURIComponent(sessionId) + '&pageSize=100' + (tok ? '&pageToken=' + encodeURIComponent(tok) : '');
+      return gpFetch(slot, url).then(function (r) {
+        return r.json().catch(function () { return {}; }).then(function (d) {
+          if (!r.ok) throw new Error((d && d.error && d.error.message) || ('HTTP ' + r.status));
+          if (d && Array.isArray(d.mediaItems)) all = all.concat(d.mediaItems);
+          if (d && d.nextPageToken) return page(d.nextPageToken);
+          return all;
+        });
+      });
+    }
+    return page('');
+  }
+  function gpSchedulePoll(delayMs) {
+    gpStopPoll();
+    var ms = Math.max(2000, Math.min(15000, Number(delayMs) || 3000));
+    gpState.pollTimer = setTimeout(gpPollOnce, ms);
+  }
+  function gpPollOnce() {
+    if (!gpState.waiting || !gpState.session || !gpState.session.id || gpState.pollInFlight) return Promise.resolve();
+    var slot = gpState.slot;
+    var sesId = gpState.session.id;
+    if (gpSessionExpired(gpState.session)) {
+      gpStopPoll();
+      gpState.waiting = false;
+      gpState.err = 'Google Photos Picker session expired. Tap "Pick from Google Photos" to start a new one.';
+      if (state.vaultTab === 'photos') renderVault();
+      return Promise.resolve();
+    }
+    gpState.pollInFlight = true;
+    return gpFetch(slot, GP_API + '/sessions/' + encodeURIComponent(sesId)).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (d) {
+        if (!r.ok) throw new Error((d && d.error && d.error.message) || ('HTTP ' + r.status));
+        return d;
+      });
+    }).then(function (d) {
+      gpState.pollInFlight = false;
+      if (!gpState.session || gpState.session.id !== sesId) return;
+      gpState.session = Object.assign({}, gpState.session, d, { slot: slot });
+      if (d && d.mediaItemsSet) {
+        gpStopPoll();
+        gpState.waiting = false;
+        gpState.loading = true;
+        gpState.err = '';
+        if (gpState.pickerWin && !gpState.pickerWin.closed) {
+          try { gpState.pickerWin.close(); } catch (e) {}
+        }
+        gpState.pickerWin = null;
+        if (state.vaultTab === 'photos') renderVault();
+        return gpListMediaItems(slot, sesId).then(function (items) {
+          gpRevokeThumbUrls();
+          gpState.items = items || [];
+          gpState.selected = {};
+          gpState.loading = false;
+          gpSaveSessionCache();
+          toast('Loaded ' + gpState.items.length + ' item' + (gpState.items.length === 1 ? '' : 's') + ' from Google Photos');
+          if (state.vaultTab === 'photos') renderVault();
+        });
+      }
+      var pc = d && d.pollingConfig;
+      var timeoutMs = pc && pc.timeoutIn !== undefined ? gpParseDurationMs(pc.timeoutIn, 600000) : 600000;
+      if (timeoutMs <= 0) {
+        gpStopPoll();
+        gpState.waiting = false;
+        gpState.err = 'Picker timed out waiting for selection. Tap "Pick from Google Photos" to try again.';
+        if (state.vaultTab === 'photos') renderVault();
+        return;
+      }
+      var intervalMs = pc && pc.pollInterval ? gpParseDurationMs(pc.pollInterval, 3000) : 3000;
+      if (gpState.waiting) gpSchedulePoll(intervalMs);
+    }).catch(function (e) {
+      gpState.pollInFlight = false;
+      gpStopPoll();
+      gpState.waiting = false;
+      gpState.loading = false;
+      gpState.err = (e && e.message) || String(e);
+      if (state.vaultTab === 'photos') renderVault();
+    });
+  }
+  function gpStartPick(slot) {
+    var targetSlot = slot || gpPickSlot(gpState.slot) || gpState.slot || 'emperor';
+    var hasTok = !!gpActiveToken(targetSlot);
+    var preWin = null;
+    if (hasTok) {
+      try { preWin = window.open('', '_blank'); } catch (e) { preWin = null; }
+    }
+    var oldSesId = (gpState.session && gpState.slot === targetSlot) ? gpState.session.id : null;
+    var readyP = hasTok ? Promise.resolve() : gpConnect(targetSlot);
+    return readyP.then(function () {
+      gpState.slot = targetSlot;
+      gpState.err = '';
+      gpState.loading = true;
+      gpStopPoll();
+      if (state.vaultTab === 'photos') renderVault();
+      if (oldSesId) gpDeleteSession(targetSlot, oldSesId);
+      return gpCreateSession(targetSlot);
+    }).then(function (ses) {
+      var uri = ses.pickerUri ? (ses.pickerUri.replace(/\/+$/, '') + '/autoclose') : '';
+      gpState.session = Object.assign({}, ses, { slot: targetSlot, pickerOpenUri: uri });
+      gpState.waiting = true;
+      gpState.loading = false;
+      gpSaveSessionCache();
+      if (uri) {
+        if (preWin && !preWin.closed) {
+          try { preWin.location.href = uri; gpState.pickerWin = preWin; } catch (e) {}
+        } else {
+          try { gpState.pickerWin = window.open(uri, '_blank'); } catch (e) { gpState.pickerWin = null; }
+        }
+      } else if (preWin && !preWin.closed) {
+        try { preWin.close(); } catch (e) {}
+      }
+      var intervalMs = (ses.pollingConfig && ses.pollingConfig.pollInterval) ? gpParseDurationMs(ses.pollingConfig.pollInterval, 3000) : 3000;
+      gpSchedulePoll(intervalMs);
+      if (state.vaultTab === 'photos') renderVault();
+      return ses;
+    }).catch(function (e) {
+      if (preWin && !preWin.closed) { try { preWin.close(); } catch (err) {} }
+      gpState.loading = false;
+      gpState.waiting = false;
+      gpState.err = (e && e.message) || String(e);
+      if (state.vaultTab === 'photos') renderVault();
+    });
+  }
+  function gpRefreshItems() {
+    if (!gpState.session || !gpState.session.id) return Promise.resolve();
+    if (gpSessionExpired(gpState.session)) {
+      toast('Picker session expired — tap Pick from Google Photos to select again.');
+      return Promise.resolve();
+    }
+    var slot = gpState.slot;
+    gpState.loading = true;
+    gpState.err = '';
+    if (state.vaultTab === 'photos') renderVault();
+    return gpListMediaItems(slot, gpState.session.id).then(function (items) {
+      gpRevokeThumbUrls();
+      gpState.items = items || [];
+      gpState.loading = false;
+      gpSaveSessionCache();
+      toast('Refreshed ' + gpState.items.length + ' Google Photos link' + (gpState.items.length === 1 ? '' : 's'));
+      if (state.vaultTab === 'photos') renderVault();
+    }).catch(function (e) {
+      gpState.loading = false;
+      gpState.err = (e && e.message) || String(e);
+      if (state.vaultTab === 'photos') renderVault();
+    });
+  }
+  function gpClearSession() {
+    var oldId = gpState.session && gpState.session.id;
+    var slot = gpState.slot;
+    gpStopPoll();
+    gpState.waiting = false;
+    gpState.loading = false;
+    gpState.err = '';
+    gpState.session = null;
+    gpState.items = [];
+    gpState.selected = {};
+    gpState.pickerWin = null;
+    gpRevokeThumbUrls();
+    gpSaveSessionCache();
+    if (oldId) gpDeleteSession(slot, oldId);
+    toast('Cleared Google Photos session');
+    if (state.vaultTab === 'photos') renderVault();
+  }
+
+  /* ---------- Google Photos Media Helpers & Authenticated Loader ---------- */
+  function gpIsVideo(item) {
+    var mf = (item && item.mediaFile) || {};
+    return item.type === 'VIDEO' || /^video\//.test(mf.mimeType || '');
+  }
+  function gpItemName(item) {
+    var mf = (item && item.mediaFile) || {};
+    return mf.filename || ('google-photo-' + (item && item.id ? String(item.id).slice(-8) : 'item'));
+  }
+  function gpMediaUrl(item, mode) {
+    var base = item && item.mediaFile && item.mediaFile.baseUrl;
+    if (!base) return '';
+    var vid = gpIsVideo(item);
+    if (mode === 'thumb') return base + (vid ? '=w480-h480-c-no' : '=w480-h480-c');
+    if (mode === 'download') return base + (vid ? '=dv' : '=d');
+    return base + (vid ? '=dv' : '=w2048-h2048');
+  }
+  function gpFetchMediaBlob(slot, url) {
+    if (!url) return Promise.reject(new Error('Missing media URL. Tap Refresh Links or Pick from Google Photos again.'));
+    return gpFetch(slot, url).then(function (r) {
+      if (!r.ok) {
+        if (r.status === 403 || r.status === 404) {
+          throw new Error('Media link expired (HTTP ' + r.status + '). Tap Refresh Links or Pick from Google Photos again.');
+        }
+        throw new Error('Could not load media (HTTP ' + r.status + ')');
+      }
+      return r.blob();
+    });
+  }
+  function gpDrainThumbQueue() {
+    while (gpState.thumbActive < 4 && gpState.thumbQueue.length) {
+      (function (job) {
+        gpState.thumbActive++;
+        gpFetchMediaBlob(job.slot, job.url).then(function (blob) {
+          var u = URL.createObjectURL(blob);
+          gpState.thumbUrls.set(job.id, u);
+          job.img.src = u;
+          job.img.hidden = false;
+          if (job.ph) job.ph.hidden = true;
+        }).catch(function () {
+          if (job.ph) job.ph.textContent = job.isVid ? '▶ VIDEO' : '🖼 PHOTO';
+        }).then(function () {
+          gpState.thumbActive = Math.max(0, gpState.thumbActive - 1);
+          gpDrainThumbQueue();
+        });
+      })(gpState.thumbQueue.shift());
+    }
+  }
+  function gpRequestThumb(item, slot, imgEl, phEl) {
+    var cached = gpState.thumbUrls.get(item.id);
+    if (cached) {
+      imgEl.src = cached;
+      imgEl.hidden = false;
+      if (phEl) phEl.hidden = true;
+      return;
+    }
+    var url = gpMediaUrl(item, 'thumb');
+    if (!url) return;
+    gpState.thumbQueue.push({ id: item.id, slot: slot, url: url, img: imgEl, ph: phEl, isVid: gpIsVideo(item) });
+    gpDrainThumbQueue();
+  }
+  function gpDownloadItem(item, slot) {
+    var name = gpItemName(item);
+    toast('Downloading ' + name + '…');
+    return gpFetchMediaBlob(slot, gpMediaUrl(item, 'download')).then(function (blob) {
+      var u = URL.createObjectURL(blob);
+      var a = document.createElement('a');
+      a.href = u;
+      a.download = name;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(function () { URL.revokeObjectURL(u); }, 4000);
+      toast('Downloaded ' + name);
+    }).catch(function (e) {
+      toast('Download failed: ' + (e && e.message || e));
+    });
+  }
+  function gpImportToCatalog(items, slot, albumId, progressEl) {
+    if (!items || !items.length) return Promise.resolve(0);
+    var existingByGpId = {};
+    state.items.forEach(function (it) { if (it.googlePhotosId) existingByGpId[it.googlePhotosId] = true; });
+    var added = 0, skipped = 0;
+    var chain = Promise.resolve();
+    items.forEach(function (it, idx) {
+      chain = chain.then(function () {
+        if (existingByGpId[it.id]) { skipped++; return; }
+        var name = gpItemName(it);
+        var vid = gpIsVideo(it);
+        var mf = it.mediaFile || {};
+        if (progressEl) progressEl.textContent = 'Saving ' + (idx + 1) + '/' + items.length + ' to Catalog: ' + name + '…';
+        return Promise.all([
+          gpFetchMediaBlob(slot, gpMediaUrl(it, 'download')),
+          gpFetchMediaBlob(slot, gpMediaUrl(it, 'thumb')).catch(function () { return null; })
+        ]).then(function (res) {
+          var blob = res[0];
+          var thumb = res[1];
+          var mime = mf.mimeType || blob.type || (vid ? 'video/mp4' : 'image/jpeg');
+          var now = Date.now();
+          var rec = Object.assign(defaults(), {
+            id: uid(),
+            kind: vid ? 'video' : 'image',
+            title: name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ') || 'Google Photo',
+            albumId: albumId || (state.albums[0] ? state.albums[0].id : null),
+            blob: blob,
+            thumb: thumb,
+            mime: mime,
+            size: blob.size || 0,
+            fileName: name,
+            googlePhotosId: it.id,
+            created: now + idx,
+            updated: now + idx
+          });
+          return put('items', rec).then(function () { existingByGpId[it.id] = true; added++; });
+        });
+      });
+    });
+    return chain.then(loadAll).then(function () {
+      var msg = 'Saved ' + added + ' item' + (added === 1 ? '' : 's') + ' to Catalog' + (skipped ? ' · ' + skipped + ' already in Catalog' : '');
+      if (progressEl) progressEl.textContent = msg;
+      toast(msg);
+      return added;
+    }).catch(function (e) {
+      var msg = 'Catalog save failed: ' + (e && e.message || e);
+      if (progressEl) progressEl.textContent = msg;
+      toast(msg);
+      throw e;
+    });
+  }
+  function gpSaveToDrive(items, slot, albumId, progressEl) {
+    if (!items || !items.length) return Promise.resolve();
+    if (!gdPickSlot()) {
+      toast('Connect a Google Drive account in the Drive Cloud tab first.');
+      return Promise.resolve();
+    }
+    var files = [];
+    var chain = Promise.resolve();
+    items.forEach(function (it, idx) {
+      chain = chain.then(function () {
+        var name = gpItemName(it);
+        var mf = it.mediaFile || {};
+        if (progressEl) progressEl.textContent = 'Fetching ' + (idx + 1) + '/' + items.length + ' from Google Photos: ' + name + '…';
+        return gpFetchMediaBlob(slot, gpMediaUrl(it, 'download')).then(function (blob) {
+          var mime = mf.mimeType || blob.type || (gpIsVideo(it) ? 'video/mp4' : 'image/jpeg');
+          var f = typeof File === 'function' ? new File([blob], name, { type: mime }) : Object.assign(blob, { name: name });
+          files.push(f);
+        });
+      });
+    });
+    return chain.then(function () {
+      return gdDirectUploadFiles(files, albumId, progressEl);
+    }).catch(function (e) {
+      var msg = 'Drive transfer failed: ' + (e && e.message || e);
+      if (progressEl) progressEl.textContent = msg;
+      toast(msg);
+    });
+  }
+  function gpSendToPost(item, slot) {
+    var name = gpItemName(item);
+    var vid = gpIsVideo(item);
+    var mf = item.mediaFile || {};
+    toast('Loading "' + name + '" for Remote Post…');
+    return Promise.all([
+      gpFetchMediaBlob(slot, gpMediaUrl(item, 'download')),
+      gpFetchMediaBlob(slot, gpMediaUrl(item, 'thumb')).catch(function () { return null; })
+    ]).then(function (res) {
+      var blob = res[0];
+      var thumb = res[1];
+      var d = rpEmptyDraft();
+      d.title = name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ') || 'Google Photo Post';
+      d.kind = vid ? 'video' : 'image';
+      d.blob = blob;
+      d.thumb = thumb;
+      d.fileName = name;
+      d.mime = mf.mimeType || blob.type || (vid ? 'video/mp4' : 'image/jpeg');
+      d.size = blob.size || 0;
+      rpDraft = d;
+      rpView.composerOpen = true;
+      state.vaultTab = 'post';
+      renderVault();
+      toast('Loaded "' + name + '" into Remote Post');
+    }).catch(function (e) {
+      toast('Could not load into Remote Post: ' + (e && e.message || e));
+    });
+  }
+
+  /* ---------- Full-Screen Google Photos Cloud Album Viewer ---------- */
+  function gpOpenViewer(list, startIdx, slot) {
+    if (!list || !list.length) return;
+    var idx = Math.max(0, Math.min(list.length - 1, startIdx || 0));
+    var activeUrl = null;
+    var loadSeq = 0;
+    var countEl = h('span', { class: 'gp-viewer-count' });
+    var mediaBox = h('div', { class: 'gp-viewer-media' });
+    var pillsBox = h('div', { class: 'v-pills' });
+    var prog = h('div', { class: 'v-progress' });
+    var albSel = selectEl(albumOptions(), state.albums[0] ? state.albums[0].id : null);
+    var titleEl = null;
+    var ref = null;
+
+    function revokeActive() {
+      if (activeUrl) { try { URL.revokeObjectURL(activeUrl); } catch (e) {} activeUrl = null; }
+    }
+    var prevBtn = h('button', { type: 'button', class: 'v-btn small', text: '← Prev', onclick: function () { if (idx > 0) { idx--; show(); } } });
+    var nextBtn = h('button', { type: 'button', class: 'v-btn small', text: 'Next →', onclick: function () { if (idx < list.length - 1) { idx++; show(); } } });
+    var dlBtn = h('button', { type: 'button', class: 'v-btn small', text: 'Download', onclick: function () { gpDownloadItem(list[idx], slot); } });
+    var catBtn = h('button', { type: 'button', class: 'v-btn small primary', text: '+ Save to Catalog', onclick: function () { gpImportToCatalog([list[idx]], slot, albSel.value, prog); } });
+    var drvBtn = h('button', { type: 'button', class: 'v-btn small', text: '☁ Save to 10 TB Drive', onclick: function () { gpSaveToDrive([list[idx]], slot, albSel.value, prog); } });
+    var postBtn = h('button', { type: 'button', class: 'v-btn small', text: '→ Remote Post', onclick: function () { if (ref) ref.close(); gpSendToPost(list[idx], slot); } });
+
+    function show() {
+      var item = list[idx];
+      var mf = item.mediaFile || {};
+      var meta = mf.mediaFileMetadata || {};
+      var vid = gpIsVideo(item);
+      var name = gpItemName(item);
+      var seq = ++loadSeq;
+      revokeActive();
+      if (titleEl) titleEl.textContent = name;
+      countEl.textContent = (idx + 1) + ' of ' + list.length + ' · ' + name;
+      prevBtn.disabled = idx <= 0;
+      nextBtn.disabled = idx >= list.length - 1;
+      drvBtn.disabled = !gdPickSlot();
+      prog.textContent = '';
+
+      pillsBox.textContent = '';
+      [
+        vid ? 'Video' : 'Photo',
+        (meta.width && meta.height) ? (meta.width + ' × ' + meta.height) : '',
+        item.createTime ? rpFmtDateTime(item.createTime) : '',
+        [meta.cameraMake, meta.cameraModel].filter(Boolean).join(' '),
+        mf.mimeType || ''
+      ].filter(Boolean).forEach(function (txt) {
+        pillsBox.appendChild(h('span', { class: 'v-pill', text: txt }));
+      });
+
+      mediaBox.textContent = '';
+      if (vid && meta.videoMetadata && meta.videoMetadata.processingStatus && meta.videoMetadata.processingStatus !== 'READY') {
+        mediaBox.appendChild(h('div', { class: 'v-empty' }, [
+          h('b', { text: 'Video is still processing in Google Photos' }),
+          'Status: ' + meta.videoMetadata.processingStatus + '. Try Refresh Links again in a moment.'
+        ]));
+        return;
+      }
+      mediaBox.appendChild(h('div', { class: 'v-note', text: vid ? 'Loading video from Google Photos…' : 'Loading full photo from Google Photos…' }));
+      gpFetchMediaBlob(slot, gpMediaUrl(item, 'view')).then(function (blob) {
+        if (seq !== loadSeq) return;
+        activeUrl = URL.createObjectURL(blob);
+        mediaBox.textContent = '';
+        if (vid) {
+          mediaBox.appendChild(h('video', { src: activeUrl, controls: true, playsinline: true, preload: 'metadata' }));
+        } else {
+          mediaBox.appendChild(h('img', { src: activeUrl, alt: name }));
+        }
+      }).catch(function (e) {
+        if (seq !== loadSeq) return;
+        mediaBox.textContent = '';
+        mediaBox.appendChild(h('div', { class: 'rp-warn', text: (e && e.message) || String(e) }));
+      });
+    }
+
+    function onKey(e) {
+      if (e.key === 'ArrowLeft' && idx > 0) { idx--; show(); }
+      else if (e.key === 'ArrowRight' && idx < list.length - 1) { idx++; show(); }
+    }
+    document.addEventListener('keydown', onKey);
+    ref = openSheet(gpItemName(list[idx]), [
+      h('div', { class: 'gp-viewer-nav' }, [prevBtn, countEl, nextBtn]),
+      mediaBox,
+      pillsBox,
+      h('div', { class: 'gd-selbar', style: 'margin-top:10px' }, [
+        h('span', { class: 'st-lbl', text: 'Catalog Album' }),
+        albSel,
+        catBtn,
+        drvBtn,
+        postBtn,
+        dlBtn
+      ]),
+      prog
+    ], {
+      wide: true,
+      onClose: function () {
+        document.removeEventListener('keydown', onKey);
+        revokeActive();
+      }
+    });
+    titleEl = ref.sheet.querySelector('.v-sheet-head h3');
+    show();
+  }
+
+  /* ---------- Render Google Photos Picker Tab ---------- */
+  function renderPhotosTab(root) {
+    gpRestoreSessionCache();
+    var cfg = gdCfgLoad();
+    var liveSlots = gpConnectedSlots();
+    if (liveSlots.length && !gpActiveToken(gpState.slot)) gpState.slot = liveSlots[0];
+    root.appendChild(vaultRevealActiveTab(vaultTopBar('photos')));
+
+    var items = gpState.items || [];
+    var photoCount = items.filter(function (it) { return !gpIsVideo(it); }).length;
+    var videoCount = items.length - photoCount;
+    var timeLeft = gpState.session ? gpFmtTimeLeft(gpState.session.expireTime) : 'No Session';
+
+    var stats = h('div', { class: 'v-stats gp-stats' }, [
+      stat(String(items.length), 'Picked Items', true),
+      stat(String(photoCount), 'Photos'),
+      stat(String(videoCount), 'Videos'),
+      stat(timeLeft, 'Session Window')
+    ]);
+
+    /* ---- Account Cards (shared OAuth Client ID with Drive Cloud) ---- */
+    var acctCards = GD_SLOTS.map(function (s) {
+      var email = gdSlotEmail(s.key, cfg);
+      var connected = !!gpActiveToken(s.key);
+      var isCurrent = gpState.slot === s.key && gpState.session;
+      return h('div', { class: 'gd-acct' + (connected ? ' live' : '') }, [
+        h('div', { class: 'gd-acct-head' }, [
+          h('div', {}, [
+            h('b', { text: s.label.replace(/\s*\(5 TB\)/, '') }),
+            h('div', { class: 'gd-acct-email', text: email })
+          ]),
+          h('span', { class: 'gd-pill' + (connected ? ' on' : ''), text: connected ? 'Connected' : 'Signed Out' })
+        ]),
+        h('div', { class: 'gd-acct-meta', text: isCurrent ? ('Active picker session · ' + timeLeft) : 'Connect & open Google Photos Picker to view cloud photos & albums' }),
+        h('div', { class: 'gd-acct-actions' }, [
+          h('button', { type: 'button', class: 'v-btn small primary', text: connected ? 'Pick Photos' : 'Connect Google Photos', onclick: function () {
+            if (connected) gpStartPick(s.key);
+            else gpConnect(s.key);
+          } }),
+          connected ? h('button', { type: 'button', class: 'v-btn small danger', text: 'Disconnect', onclick: function () { gpDisconnect(s.key); } }) : null
+        ])
+      ]);
+    });
+
+    var heroSection = h('section', { class: 'gd-card gp-hero', 'aria-label': 'Google Photos Picker Accounts' }, [
+      h('div', { class: 'gd-sec-head' }, [
+        h('div', {}, [
+          h('h3', { text: 'Google Photos Picker · Cloud Album Viewer' }),
+          h('div', { class: 'v-sub', text: 'Pick photos or videos from your Google Photos library & albums, view them full-screen here, or import straight into Catalog, 10 TB Drive, or Remote Post' })
+        ]),
+        h('div', { class: 'v-actions' }, [
+          h('button', { type: 'button', class: 'v-btn small primary', text: 'Pick from Google Photos', onclick: function () { gpStartPick(gpPickSlot(gpState.slot) || gpState.slot); } }),
+          h('a', { class: 'v-btn small rp-alink', href: 'https://photos.google.com', target: '_blank', rel: 'noopener noreferrer', text: 'Open Google Photos ↗' })
+        ])
+      ]),
+      h('div', { class: 'gd-accts' }, acctCards),
+      h('p', { class: 'v-note', text: 'Tip: Inside Google Photos Picker, open any album or search by date/keyword, select the photos or videos you want, and tap Done. Links stay live for ~60 minutes and can be refreshed or saved straight to Catalog / 10 TB Drive.' })
+    ]);
+
+    /* ---- Active Waiting Banner (while user picks in Google Photos) ---- */
+    var waitBanner = null;
+    if (gpState.waiting && gpState.session) {
+      var pickHref = gpState.session.pickerOpenUri || (gpState.session.pickerUri ? (gpState.session.pickerUri.replace(/\/+$/, '') + '/autoclose') : '');
+      waitBanner = h('div', { class: 'gp-wait', role: 'status', 'aria-live': 'polite' }, [
+        h('div', { class: 'gp-wait-txt' }, [
+          h('b', { text: 'Waiting for your Google Photos selection…' }),
+          h('span', { text: 'Choose photos or videos in Google Photos and tap Done. This tab checks automatically as soon as you switch back.' })
+        ]),
+        h('div', { class: 'v-actions' }, [
+          pickHref ? h('a', { class: 'v-btn small primary rp-alink', href: pickHref, target: '_blank', rel: 'noopener noreferrer', text: 'Open Google Photos Picker ↗' }) : null,
+          h('button', { type: 'button', class: 'v-btn small', text: 'Check Now', onclick: function () { gpPollOnce(); } }),
+          h('button', { type: 'button', class: 'v-btn small danger', text: 'Cancel', onclick: gpClearSession })
+        ])
+      ]);
+    }
+
+    /* ---- Picked Cloud Album Gallery ---- */
+    var galleryProg = h('div', { class: 'v-progress' });
+    var importAlbSel = selectEl(albumOptions(), state.albums[0] ? state.albums[0].id : null);
+    var searchIn = h('input', { class: 'v-search st-search', type: 'search', placeholder: 'Filter picked items by filename, camera, or date…', value: gpState.q, 'aria-label': 'Filter picked Google Photos' });
+    searchIn.addEventListener('input', function () {
+      gpState.q = searchIn.value.trim().toLowerCase();
+      drawGallery();
+    });
+
+    var filterRow = h('div', { class: 'v-frow' }, [h('span', { class: 'v-flabel', text: 'Filter' })].concat(
+      [{ id: 'all', label: 'All (' + items.length + ')' }, { id: 'photo', label: 'Photos (' + photoCount + ')' }, { id: 'video', label: 'Videos (' + videoCount + ')' }].map(function (f) {
+        return h('button', { type: 'button', class: 'v-chip' + (gpState.mediaFilter === f.id ? ' on' : ''), text: f.label, onclick: function () { gpState.mediaFilter = f.id; renderVault(); } });
+      })
+    ));
+
+    var selBarSlot = h('div', {});
+    var galleryWrap = h('div', {});
+
+    function filteredItems() {
+      return items.filter(function (it) {
+        var vid = gpIsVideo(it);
+        if (gpState.mediaFilter === 'photo' && vid) return false;
+        if (gpState.mediaFilter === 'video' && !vid) return false;
+        if (!gpState.q) return true;
+        var mf = it.mediaFile || {};
+        var meta = mf.mediaFileMetadata || {};
+        var hay = [gpItemName(it), mf.mimeType || '', it.createTime || '', meta.cameraMake || '', meta.cameraModel || ''].join(' ').toLowerCase();
+        return gpState.q.split(/\s+/).every(function (t) { return hay.indexOf(t) >= 0; });
+      });
+    }
+
+    function drawSelBar(shown) {
+      selBarSlot.textContent = '';
+      var picked = items.filter(function (it) { return gpState.selected[it.id]; });
+      if (!picked.length) return;
+      selBarSlot.appendChild(h('div', { class: 'gd-selbar' }, [
+        h('b', { text: picked.length + ' selected' }),
+        importAlbSel,
+        h('button', { type: 'button', class: 'v-btn small primary', text: '+ Save Selected to Catalog', onclick: function () {
+          gpImportToCatalog(picked, gpState.slot, importAlbSel.value, galleryProg).then(function () { gpState.selected = {}; drawSelBar(shown); drawGallery(); });
+        } }),
+        gdPickSlot() ? h('button', { type: 'button', class: 'v-btn small', text: '☁ Save Selected to 10 TB Drive', onclick: function () {
+          gpSaveToDrive(picked, gpState.slot, importAlbSel.value, galleryProg).then(function () { gpState.selected = {}; drawSelBar(shown); drawGallery(); });
+        } }) : null,
+        h('button', { type: 'button', class: 'v-btn small', text: 'Clear', onclick: function () { gpState.selected = {}; drawSelBar(shown); drawGallery(); } })
+      ]));
+    }
+
+    function drawGallery() {
+      galleryWrap.textContent = '';
+      var shown = filteredItems();
+      drawSelBar(shown);
+      if (gpState.loading) {
+        galleryWrap.appendChild(h('div', { class: 'v-empty' }, [h('b', { text: 'Loading Google Photos…' }), 'Fetching your picked media items.']));
+        return;
+      }
+      if (gpState.err) {
+        galleryWrap.appendChild(h('div', { class: 'rp-warn', text: gpState.err }));
+      }
+      if (!items.length) {
+        if (!gpState.waiting) {
+          galleryWrap.appendChild(h('div', { class: 'v-empty' }, [
+            h('b', { text: liveSlots.length ? 'No Google Photos picked yet' : 'Connect Google Photos to pick from your cloud library' }),
+            liveSlots.length ? 'Tap "Pick from Google Photos" above to choose photos or videos from any album and view them right here.' : 'Uses the same Google OAuth Client ID as Drive Cloud — just enable the Google Photos Picker API in Google Cloud Console.'
+          ]));
+        }
+        return;
+      }
+      if (!shown.length) {
+        galleryWrap.appendChild(h('div', { class: 'v-empty' }, [h('b', { text: 'No picked items match this filter' }), 'Try clearing your filter or search text.']));
+        return;
+      }
+      var grid = h('div', { class: 'gp-grid' });
+      shown.forEach(function (it, idx) {
+        var vid = gpIsVideo(it);
+        var name = gpItemName(it);
+        var mf = it.mediaFile || {};
+        var meta = mf.mediaFileMetadata || {};
+        var checked = !!gpState.selected[it.id];
+        var img = h('img', { alt: name, hidden: true });
+        var ph = h('div', { class: 'gp-thumb-ph', text: vid ? '▶ VIDEO' : 'Loading…' });
+        gpRequestThumb(it, gpState.slot, img, ph);
+        var chk = h('input', { type: 'checkbox', checked: checked, 'aria-label': 'Select ' + name, onchange: function () {
+          gpState.selected[it.id] = chk.checked;
+          card.classList.toggle('sel', chk.checked);
+          drawSelBar(shown);
+        } });
+        var dims = (meta.width && meta.height) ? (meta.width + '×' + meta.height) : '';
+        var when = it.createTime ? rpFmtDateTime(it.createTime) : '';
+        var card = h('div', { class: 'gp-item' + (checked ? ' sel' : '') }, [
+          h('label', { class: 'gp-chk-wrap', title: 'Select' }, [chk]),
+          vid ? h('span', { class: 'gp-vid-badge', text: '▶ Video' }) : null,
+          h('button', { type: 'button', class: 'gp-thumb-btn', 'aria-label': 'View ' + name, onclick: function () { gpOpenViewer(shown, idx, gpState.slot); } }, [ph, img]),
+          h('div', { class: 'gp-meta' }, [
+            h('div', { class: 'gp-name', title: name, text: name }),
+            h('div', { class: 'gp-sub', text: [when, dims].filter(Boolean).join(' · ') || (mf.mimeType || (vid ? 'Video' : 'Photo')) }),
+            h('div', { class: 'gp-iactions' }, [
+              h('button', { type: 'button', class: 'v-btn small primary', text: 'View', onclick: function () { gpOpenViewer(shown, idx, gpState.slot); } }),
+              h('button', { type: 'button', class: 'v-btn small', text: '+ Catalog', onclick: function () { gpImportToCatalog([it], gpState.slot, importAlbSel.value, galleryProg); } }),
+              h('button', { type: 'button', class: 'v-btn small', text: '→ Post', onclick: function () { gpSendToPost(it, gpState.slot); } })
+            ])
+          ])
+        ]);
+        grid.appendChild(card);
+      });
+      galleryWrap.appendChild(grid);
+    }
+
+    var gallerySection = h('section', { class: 'gd-card', 'aria-label': 'Picked Google Photos Gallery' }, [
+      h('div', { class: 'gd-sec-head' }, [
+        h('div', {}, [
+          h('h3', { text: 'Cloud Album Selection' }),
+          h('div', { class: 'v-sub', text: gpState.session ? ('Account: ' + gdSlotEmail(gpState.slot, cfg) + ' · ' + timeLeft) : 'Tap any picked photo or video to view full-screen, download, save to Catalog/Drive, or send to Remote Post' })
+        ]),
+        h('div', { class: 'v-actions' }, [
+          items.length ? h('button', { type: 'button', class: 'v-btn small', text: 'Select All', onclick: function () {
+            filteredItems().forEach(function (it) { gpState.selected[it.id] = true; });
+            drawGallery();
+          } }) : null,
+          gpState.session && gpState.session.mediaItemsSet ? h('button', { type: 'button', class: 'v-btn small', text: 'Refresh Links', onclick: gpRefreshItems }) : null,
+          gpState.session ? h('button', { type: 'button', class: 'v-btn small danger', text: 'Clear Session', onclick: gpClearSession }) : null
+        ])
+      ]),
+      waitBanner,
+      filterRow,
+      h('div', { class: 'gd-btools' }, [searchIn]),
+      selBarSlot,
+      galleryProg,
+      galleryWrap
+    ]);
+    drawGallery();
+
+    /* ---- Setup Drawer (shares Client ID with Drive Cloud) ---- */
+    var cidIn = textInput(cfg.clientId || '', 'xxxxxxxxxxxx-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.apps.googleusercontent.com');
+    var setupDet = h('details', { class: 'rp-details gd-setup', open: !cfg.clientId }, [
+      h('summary', { text: cfg.clientId ? 'Google Photos Picker API Setup (OAuth Client ID Configured ✓)' : 'One-Time Setup · Enable Google Photos Picker API' }),
+      h('div', { class: 'gd-setup-body' }, [
+        h('p', { class: 'v-note', text: 'Shares your existing Drive Cloud OAuth 2.0 Web Client ID (no server needed). Google Photos Picker scope does not require Google app verification.' }),
+        h('ol', { class: 'gd-steps' }, [
+          h('li', {}, ['Open Google Cloud Console and enable the ', h('a', { href: 'https://console.cloud.google.com/apis/library/photospicker.googleapis.com', target: '_blank', rel: 'noopener noreferrer', text: 'Google Photos Picker API ↗' }), ' in the same project as your Drive Cloud OAuth Client ID.']),
+          h('li', {}, ['Confirm ', h('code', { text: 'https://kaidagodsemperor.info' }), ' is in Authorized JavaScript origins and both Google accounts are added under OAuth consent screen → Test users.']),
+          h('li', {}, ['If you have not already saved your OAuth 2.0 Web Client ID in Drive Cloud, paste it below and tap Save.'])
+        ]),
+        field('Google OAuth 2.0 Web Client ID (shared with Drive Cloud)', cidIn),
+        h('div', { class: 'v-actions' }, [
+          h('button', { type: 'button', class: 'v-btn small primary', text: 'Save Client ID', onclick: function () {
+            cfg.clientId = cidIn.value.trim();
+            gdCfgSave(cfg);
+            toast('OAuth Client ID saved');
+            renderVault();
+          } })
+        ])
+      ])
+    ]);
+
+    root.appendChild(h('main', { class: 'v-main gp-main' }, [
+      h('div', { class: 'v-h1' }, [
+        h('div', {}, [
+          h('h2', { text: 'Google Photos · Cloud Picker' }),
+          h('div', { class: 'v-sub', text: 'Pick & view photos/videos from your Google Photos albums · Save to Catalog, 10 TB Drive, or Remote Post' })
+        ])
+      ]),
+      stats,
+      setupDet,
+      heroSection,
+      gallerySection
+    ]));
+  }
+
   /* ---------- Post Ideas & Playbook tab (tailored to all 22 Public Hub links + live Vault radar) ---------- */
   var PI_KEY = 'kaidagod_vault_playbook_v1';
   var PI_PLAYBOOK = {
@@ -6780,7 +7704,7 @@
 
   /* ---------- Pull-to-refresh (Public Hub + all Vault tabs) ---------- */
   var PTR_TAB_KEY = 'kaidagod_vault_tab';
-  var PTR_VALID_TABS = ['catalog', 'status', 'wheel', 'post', 'ideas', 'drive'];
+  var PTR_VALID_TABS = ['catalog', 'status', 'wheel', 'post', 'ideas', 'drive', 'photos'];
   var ptrEl = null, ptrIco = null, ptrTxt = null, ptrReloading = false;
 
   function triggerPageReload() {
@@ -6888,6 +7812,7 @@
     } catch (e) {}
     rpHandleRelayReturn();
     rsBindListeners();
+    gpBindListeners();
     initPullToRefresh();
     var crown = document.querySelector('.crown');
     if (crown) {
